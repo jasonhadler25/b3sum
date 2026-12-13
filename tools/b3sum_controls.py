@@ -57,14 +57,14 @@ CONTROLS = [
     ),
     (
         "a checkfile with no line is a failure (#407)",
-        "src/main.rs",
+        "src/check.rs",
         '    ensure!(saw_line, "no checksum entries");\n',
         "    let _ = saw_line;\n",
         "test_empty_checkfile_is_failure",
     ),
     (
         "an output error is a failure (#406)",
-        "src/main.rs",
+        "src/output.rs",
         "            Err(e) => return (written, Err(e)),",
         "            Err(_) => return (bytes.len(), Ok(())),",
         "test_output_error_is_failure",
@@ -106,7 +106,7 @@ CONTROLS = [
     ),
     (
         "checkfile batching strictly enforces retained path byte budget (H4)",
-        "src/main.rs",
+        "src/check.rs",
         "        if !entries.is_empty() && retained_bytes.saturating_add(rec_bytes) > max_batch_bytes {",
         "        if false {",
         "unit_tests::collect_check_batch_enforces_retained_byte_budget",
@@ -183,9 +183,9 @@ CONTROLS = [
     ),
     (
         "stdout and --check escape/reject terminal control and bidi hazards",
-        "src/main.rs",
-        "fn is_terminal_hazard(ch: char) -> bool {\n    let cp = u32::from(ch);\n    cp < 0x20 || cp == 0x7f || (0x80..=0x9f).contains(&cp) || matches!(cp, 0x061c | 0x200e | 0x200f | 0x202a..=0x202e | 0x2066..=0x2069)\n}",
-        "fn is_terminal_hazard(ch: char) -> bool {\n    matches!(ch, '\\n' | '\\r')\n}",
+        "src/output.rs",
+        "pub(crate) fn is_terminal_hazard(ch: char) -> bool {\n    let cp = u32::from(ch);\n    cp < 0x20 || cp == 0x7f || (0x80..=0x9f).contains(&cp) || matches!(cp, 0x061c | 0x200e | 0x200f | 0x202a..=0x202e | 0x2066..=0x2069)\n}",
+        "pub(crate) fn is_terminal_hazard(ch: char) -> bool {\n    matches!(ch, '\\n' | '\\r')\n}",
         "test_stdout_escapes_terminal_hazards_and_roundtrips_check",
     ),
 ]

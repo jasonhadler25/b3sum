@@ -4,6 +4,7 @@
 //! while preserving every flag, short option, conflict, requirement, `--`
 //! separator, non-UTF-8 path, `--help`, and `--version`.
 
+use crate::{bail, err, format_err};
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 
@@ -86,18 +87,18 @@ pub(crate) enum ParseOutcome {
     Version,
 }
 
-fn require_utf8(flag: &str, val: &OsStr) -> Result<String, String> {
-    val.to_str().map(str::to_owned).ok_or_else(|| format!("invalid UTF-8 for '{flag}'"))
+fn require_utf8(flag: &str, val: &OsStr) -> err::Result<String> {
+    val.to_str().map(str::to_owned).ok_or_else(|| format_err!("invalid UTF-8 for '{flag}'"))
 }
 
-fn parse_u64(flag: &str, val: &OsStr) -> Result<u64, String> {
+fn parse_u64(flag: &str, val: &OsStr) -> err::Result<u64> {
     let s = require_utf8(flag, val)?;
-    s.parse::<u64>().map_err(|e| format!("invalid value '{s}' for '{flag}': {e}"))
+    s.parse::<u64>().map_err(|e| format_err!("invalid value '{s}' for '{flag}': {e}"))
 }
 
-fn parse_nonzero_usize(flag: &str, val: &OsStr) -> Result<std::num::NonZeroUsize, String> {
+fn parse_nonzero_usize(flag: &str, val: &OsStr) -> err::Result<std::num::NonZeroUsize> {
     let s = require_utf8(flag, val)?;
-    s.parse::<std::num::NonZeroUsize>().map_err(|e| format!("invalid value '{s}' for '{flag}': {e}"))
+    s.parse::<std::num::NonZeroUsize>().map_err(|e| format_err!("invalid value '{s}' for '{flag}': {e}"))
 }
 
 #[cfg(unix)]
@@ -120,17 +121,17 @@ fn split_long_eq(arg: &OsStr) -> Option<(String, OsString)> {
     Some((name, val))
 }
 
-fn reject_conflicts(flag: &str, conflicts: &[(bool, &str)]) -> Result<(), String> {
+fn reject_conflicts(flag: &str, conflicts: &[(bool, &str)]) -> err::Result<()> {
     for &(present, other) in conflicts {
         if present {
-            return Err(format!("the argument '{flag}' cannot be used with '{other}'"));
+            bail!("the argument '{flag}' cannot be used with '{other}'");
         }
     }
     Ok(())
 }
 
-fn reject_duplicate(flag: &str, seen: bool) -> Result<(), String> {
-    if seen { Err(format!("the argument '{flag}' cannot be used multiple times")) } else { Ok(()) }
+fn reject_duplicate(flag: &str, seen: bool) -> err::Result<()> {
+    if seen { bail!("the argument '{flag}' cannot be used multiple times") } else { Ok(()) }
 }
 
 /// Option-shaped tokens (`--` or `-...` longer than 1 byte) are rejected as
@@ -142,9 +143,9 @@ fn is_option_like(val: &OsStr) -> bool {
     bytes.len() > 1 && bytes[0] == b'-'
 }
 
-fn push_positional(file: &mut Vec<PathBuf>, arg: OsString, expand_glob: bool) -> Result<(), String> {
+fn push_positional(file: &mut Vec<PathBuf>, arg: OsString, expand_glob: bool) -> err::Result<()> {
     if arg.is_empty() {
-        return Err("a value is required for '[FILE]...' but an empty path was supplied".to_owned());
+        bail!("a value is required for '[FILE]...' but an empty path was supplied");
     }
     if expand_glob {
         let matches = crate::win_glob::expand_single_glob(&arg);
@@ -158,13 +159,13 @@ fn push_positional(file: &mut Vec<PathBuf>, arg: OsString, expand_glob: bool) ->
 }
 
 /// Shared value consumer for both `--long` options and short `-l`.
-fn take_flag_val(flag: &str, inline: Option<OsString>, it: &mut dyn Iterator<Item = (OsString, bool)>) -> Result<OsString, String> {
+fn take_flag_val(flag: &str, inline: Option<OsString>, it: &mut dyn Iterator<Item = (OsString, bool)>) -> err::Result<OsString> {
     match inline {
         Some(v) => Ok(v),
         None => {
-            let (v, _) = it.next().ok_or_else(|| format!("a value is required for '{flag}' but none was supplied"))?;
+            let (v, _) = it.next().ok_or_else(|| format_err!("a value is required for '{flag}' but none was supplied"))?;
             if is_option_like(&v) {
-                return Err(format!("a value is required for '{flag}' but none was supplied (found '{}')", v.to_string_lossy()));
+                bail!("a value is required for '{flag}' but none was supplied (found '{}')", v.to_string_lossy());
             }
             Ok(v)
         }
@@ -172,7 +173,7 @@ fn take_flag_val(flag: &str, inline: Option<OsString>, it: &mut dyn Iterator<Ite
 }
 
 #[cfg_attr(windows, allow(dead_code))]
-pub(crate) fn parse_from<I, T>(iter: I) -> Result<ParseOutcome, String>
+pub(crate) fn parse_from<I, T>(iter: I) -> err::Result<ParseOutcome>
 where
     I: IntoIterator<Item = T>,
     T: Into<OsString>,
@@ -180,7 +181,7 @@ where
     parse_from_with_globs(iter.into_iter().map(|a| (a.into(), false)))
 }
 
-pub(crate) fn parse_from_with_globs<I>(iter: I) -> Result<ParseOutcome, String>
+pub(crate) fn parse_from_with_globs<I>(iter: I) -> err::Result<ParseOutcome>
 where
     I: IntoIterator<Item = (OsString, bool)>,
 {
@@ -223,20 +224,19 @@ where
             let (name, inline_val) = if let Some((n, v)) = split_long_eq(&arg) {
                 (n, Some(v))
             } else {
-                let s = arg.to_str().ok_or_else(|| format!("unexpected argument '{}'", arg.to_string_lossy()))?;
+                let s = arg.to_str().ok_or_else(|| format_err!("unexpected argument '{}'", arg.to_string_lossy()))?;
                 (s.to_owned(), None)
             };
 
-            let reject_val = |flag: &str, inline: &Option<OsString>| -> Result<(), String> {
-                if inline.is_some() { Err(format!("unexpected value for '{flag}'")) } else { Ok(()) }
-            };
-            let set_flag = |flag: &str, inline: &Option<OsString>, seen: &mut bool| -> Result<(), String> {
+            let reject_val =
+                |flag: &str, inline: &Option<OsString>| -> err::Result<()> { if inline.is_some() { bail!("unexpected value for '{flag}'") } else { Ok(()) } };
+            let set_flag = |flag: &str, inline: &Option<OsString>, seen: &mut bool| -> err::Result<()> {
                 reject_val(flag, inline)?;
                 reject_duplicate(flag, *seen)?;
                 *seen = true;
                 Ok(())
             };
-            let mut take_once = |flag: &str, already: bool, inline: Option<OsString>| -> Result<OsString, String> {
+            let mut take_once = |flag: &str, already: bool, inline: Option<OsString>| -> err::Result<OsString> {
                 reject_duplicate(flag, already)?;
                 take_flag_val(flag, inline, &mut it)
             };
@@ -276,11 +276,11 @@ where
                 "--outboard" => {
                     let v = take_once("--outboard", outboard.is_some(), inline_val)?;
                     if v.is_empty() {
-                        return Err("a value is required for '--outboard <DIR>' but none was supplied".to_owned());
+                        bail!("a value is required for '--outboard <DIR>' but none was supplied");
                     }
                     outboard = Some(PathBuf::from(v));
                 }
-                other => return Err(format!("unexpected argument '{other}' found")),
+                other => bail!("unexpected argument '{other}' found"),
             }
             continue;
         }
@@ -288,7 +288,7 @@ where
         // Short options: `-c`, `-h`, `-V`, `-l <LEN>`, `-l<LEN>`, `-l=<LEN>`, and clusters like `-ch`.
         let is_short = arg.as_encoded_bytes().starts_with(b"-");
         if is_short {
-            let s = arg.to_str().ok_or_else(|| format!("unexpected argument '{}'", arg.to_string_lossy()))?;
+            let s = arg.to_str().ok_or_else(|| format_err!("unexpected argument '{}'", arg.to_string_lossy()))?;
             let mut chars = s[1..].char_indices();
             while let Some((idx, ch)) = chars.next() {
                 match ch {
@@ -306,7 +306,7 @@ where
                         length = Some(parse_u64("--length", &val_os)?);
                         break;
                     }
-                    other => return Err(format!("unexpected argument '-{other}' found")),
+                    other => bail!("unexpected argument '-{other}' found"),
                 }
             }
             continue;
@@ -317,7 +317,7 @@ where
 
     // Requirements and conflicts (plus rejecting contradictory `--raw --tag`, #465).
     if keyed && file.is_empty() {
-        return Err("the following required arguments were not provided:\n  <FILE>...".to_owned());
+        bail!("the following required arguments were not provided:\n  <FILE>...");
     }
     if derive_key.is_some() {
         reject_conflicts("--derive-key <CONTEXT>", &[(keyed, "--keyed")])?;
@@ -341,7 +341,7 @@ where
         )?;
     }
     if quiet && !check {
-        return Err("the following required arguments were not provided:\n  --check".to_owned());
+        bail!("the following required arguments were not provided:\n  --check");
     }
     if outboard.is_some() {
         reject_conflicts(

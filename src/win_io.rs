@@ -211,8 +211,6 @@ impl FdMeta {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum InputRole {
     StdinDash,
-    #[allow(dead_code)]
-    StdinStreamAlias,
     Path,
 }
 
@@ -536,49 +534,16 @@ pub(crate) fn cap_file_workers(desired: usize, _fds_per_worker: usize, _reserve_
     desired.max(1)
 }
 
-/// Read sequentially from `file` into `buf` up to `cap` bytes. Returns
-/// `Ok(true)` iff true EOF (`read == 0`) was observed; `Ok(false)` if `cap`
-/// was reached with bytes possibly remaining.
-pub(crate) fn read_sequential_capped(file: &mut File, buf: &mut Vec<u8>, cap: usize) -> io::Result<bool> {
-    loop {
-        if buf.len() == cap {
-            return Ok(false);
-        }
-        if buf.len() == buf.capacity() {
-            let grow = buf.len().max(4096).min(cap - buf.len());
-            buf.try_reserve(grow).map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
-        }
-        let prev = buf.len();
-        let target = buf.capacity().min(cap);
-        buf.resize(target, 0);
-        match file.read(&mut buf[prev..target]) {
-            Ok(0) => {
-                buf.truncate(prev);
-                return Ok(true);
-            }
-            Ok(n) => {
-                buf.truncate(prev + n);
-            }
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {
-                buf.truncate(prev);
-            }
-            Err(e) => {
-                buf.truncate(prev);
-                return Err(e);
-            }
-        }
-    }
-}
-
 /// Seed `buf` for a file claiming `says` bytes, then read sequentially up to
-/// `cap` bytes.
+/// `cap` bytes without redundant zero-filling on already-allocated capacity.
 pub(crate) fn read_sequential_capped_seeded(file: &mut File, says: usize, cap: usize, buf: &mut Vec<u8>) -> io::Result<bool> {
-    buf.clear();
-    let want = (says.saturating_add(1)).max(4096).min(cap);
-    if buf.capacity() < want {
-        buf.try_reserve(want - buf.len()).map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
+    if cap == 0 {
+        buf.clear();
+        return Ok(false);
     }
-    read_sequential_capped(file, buf, cap)
+    let (filled, eof) = read_sequential_into_reused(file, buf, says.saturating_add(1), cap)?;
+    buf.truncate(filled);
+    Ok(eof)
 }
 
 thread_local! {

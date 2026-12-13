@@ -31,13 +31,22 @@ mod args;
 #[cfg(test)]
 #[path = "test_bao_ref.rs"]
 mod bao_ref;
+mod check;
 mod err;
 mod mmap;
+mod output;
 #[cfg(test)]
 #[path = "test_temp.rs"]
 mod tempfile;
 use args::{Command, KeyMode, ParseOutcome};
-use std::cmp;
+use check::check_one_checkfile;
+#[cfg(test)]
+#[allow(unused_imports)]
+pub(crate) use check::{BatchFile, CheckRecord, ParsedCheckLine, collect_check_batch, parse_check_line, read_check_line_bounded};
+#[cfg(test)]
+#[allow(unused_imports)]
+pub(crate) use output::{FilepathString, filepath_to_string, write_all_with};
+use output::{OutBuf, print_hash_output, print_output, sanitize_diag_path, write_all_stdout};
 use std::fs::File;
 use std::io;
 use std::io::prelude::*;
@@ -70,7 +79,7 @@ use file_end::{HashRead, InputRole, SMALL_MEM_CAP, StdinContext};
 /// Best-effort diagnostic line on stderr: never panics on write errors such as
 /// `ENOSPC` or `EBADF`, so normal status-1 failures keep their exit status
 /// instead of aborting (a closed pipe on stderr still follows default `SIGPIPE`).
-fn eprint_line(args: std::fmt::Arguments<'_>) {
+pub(crate) fn eprint_line(args: std::fmt::Arguments<'_>) {
     let mut stderr = io::stderr().lock();
     let _ = stderr.write_fmt(args);
     let _ = stderr.write_all(b"\n");
@@ -211,7 +220,7 @@ impl Args {
         }
     }
 
-    fn output_format(&self) -> args::OutputFormat {
+    pub(crate) fn output_format(&self) -> args::OutputFormat {
         match self.command {
             Command::Hash { format, .. } => format,
             Command::Outboard { format, .. } => args::OutputFormat::Text(format),
@@ -219,7 +228,7 @@ impl Args {
         }
     }
 
-    fn len(&self) -> u64 {
+    pub(crate) fn len(&self) -> u64 {
         match self.command {
             Command::Hash { length, .. } => length,
             Command::Check { .. } | Command::Outboard { .. } => blake3::OUT_LEN as u64,
@@ -263,142 +272,8 @@ impl Args {
         matches!(self.mode, blake3::Mode::Keyed(_))
     }
 
-    fn quiet(&self) -> bool {
+    pub(crate) fn quiet(&self) -> bool {
         matches!(self.command, Command::Check { quiet: true })
-    }
-}
-
-/// Buffered writer over stdout: flushes each completed text line immediately
-/// when stdout is a terminal, and buffers up to 32 KiB when redirected to a
-/// pipe or file so multi-file runs make one `write` syscall per 32 KiB while
-/// still hitting `SIGPIPE` on closed pipes (`test_reader_gone`). Tracks
-/// partial writes and poisons itself on fatal errors so already-delivered
-/// prefixes are never duplicated on later flushes.
-pub(crate) struct OutBuf {
-    buf: Vec<u8>,
-    poisoned: bool,
-    flush_each_line: bool,
-    wrote_any: bool,
-}
-
-const OUT_BUF_CAP: usize = 32 * 1024;
-
-impl OutBuf {
-    fn new() -> Self {
-        use std::io::IsTerminal as _;
-        Self { buf: Vec::with_capacity(OUT_BUF_CAP), poisoned: false, flush_each_line: io::stdout().is_terminal(), wrote_any: false }
-    }
-
-    #[inline]
-    fn wrote_any(&self) -> bool {
-        self.wrote_any
-    }
-
-    #[inline]
-    fn is_line_flushed(&self) -> bool {
-        self.flush_each_line
-    }
-
-    #[inline]
-    fn finish_line(&mut self) -> io::Result<()> {
-        if self.flush_each_line {
-            self.flush()?;
-        }
-        Ok(())
-    }
-
-    #[inline]
-    fn is_poisoned(&self) -> bool {
-        self.poisoned
-    }
-
-    #[inline]
-    fn check_poison(&self) -> io::Result<()> {
-        if self.poisoned {
-            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "stdout previously failed"));
-        }
-        Ok(())
-    }
-
-    #[inline]
-    fn write_bytes(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.check_poison()?;
-        if self.buf.len() + bytes.len() > OUT_BUF_CAP {
-            self.flush()?;
-            if bytes.len() >= OUT_BUF_CAP {
-                let (written, res) = write_all_stdout(bytes);
-                if written > 0 {
-                    self.wrote_any = true;
-                }
-                if res.is_err() {
-                    self.poisoned = true;
-                }
-                return res;
-            }
-        }
-        self.buf.extend_from_slice(bytes);
-        Ok(())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.check_poison()?;
-        if !self.buf.is_empty() {
-            let (written, res) = write_all_stdout(&self.buf);
-            if written > 0 {
-                self.wrote_any = true;
-            }
-            self.buf.clear();
-            if let Err(e) = res {
-                self.poisoned = true;
-                return Err(e);
-            }
-        }
-        Ok(())
-    }
-}
-
-/// Write `bytes` using `write_once`, advancing past short writes, retrying
-/// `Interrupted`, and reporting `WriteZero` if `write_once` returns `Ok(0)`.
-/// Returns `(bytes_written, result)` so callers never re-emit written prefixes.
-fn write_all_with(mut bytes: &[u8], mut write_once: impl FnMut(&[u8]) -> io::Result<usize>) -> (usize, io::Result<()>) {
-    let mut written = 0usize;
-    while !bytes.is_empty() {
-        match write_once(bytes) {
-            Ok(0) => {
-                return (written, Err(io::Error::new(io::ErrorKind::WriteZero, "failed to write whole buffer to stdout")));
-            }
-            Ok(n) => {
-                let n = n.min(bytes.len());
-                written += n;
-                bytes = &bytes[n..];
-            }
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) => return (written, Err(e)),
-        }
-    }
-    (written, Ok(()))
-}
-
-#[cfg(unix)]
-fn write_all_stdout(bytes: &[u8]) -> (usize, io::Result<()>) {
-    write_all_with(bytes, |chunk| {
-        // Sound: a write of `chunk`, a slice held here, to standard output.
-        let rc = unsafe { libc::write(1, chunk.as_ptr().cast(), chunk.len()) };
-        if rc < 0 { Err(io::Error::last_os_error()) } else { Ok(rc as usize) }
-    })
-}
-
-#[cfg(windows)]
-fn write_all_stdout(bytes: &[u8]) -> (usize, io::Result<()>) {
-    write_all_with(bytes, file_end::write_stdout_once)
-}
-
-#[inline]
-fn encode_hex_stack(src: &[u8], dst: &mut [u8]) {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    for (i, &b) in src.iter().enumerate() {
-        dst[2 * i] = HEX[(b >> 4) as usize];
-        dst[2 * i + 1] = HEX[(b & 0x0f) as usize];
     }
 }
 
@@ -438,6 +313,7 @@ pub(crate) fn stdin_named_twice(paths: &[PathBuf], stdin_ctx: &StdinContext) -> 
                 }
                 stream_refs += 1;
             }
+            #[cfg(unix)]
             InputRole::StdinStreamAlias => {
                 stream_refs += 1;
             }
@@ -467,32 +343,34 @@ fn open_input(args: &Args, path: &Path, stdin_ctx: &StdinContext, forbidden: Opt
     if args.keyed() && stdin_ctx.is_stdin_alias_any_kind(path) {
         bail!("Cannot open `-` in keyed mode");
     }
-    match stdin_ctx.classify(path) {
-        role @ (InputRole::StdinDash | InputRole::StdinStreamAlias) => {
-            if args.keyed() {
-                bail!("Cannot open `-` in keyed mode");
-            }
-            if let Some(forbid) = forbidden
-                && stdin_ctx.stdin_stream_id() == Some(forbid)
-            {
-                bail!("standard input is the checkfile; it cannot also be a file to check");
-            }
-            if allow_stdin_file_fast_path
-                && role == InputRole::StdinDash
-                && let Some((file, meta)) = stdin_file()
-            {
-                return Ok(OpenedInput::StdinFile(file, meta));
-            }
-            #[cfg(unix)]
-            file_end::validate_byte_stream_fd(0)?;
-            #[cfg(windows)]
-            file_end::validate_stdin_handle()?;
-            Ok(OpenedInput::StdinStream)
+    let role = stdin_ctx.classify(path);
+    #[cfg(unix)]
+    let is_stdin_input = matches!(role, InputRole::StdinDash | InputRole::StdinStreamAlias);
+    #[cfg(windows)]
+    let is_stdin_input = matches!(role, InputRole::StdinDash);
+    if is_stdin_input {
+        if args.keyed() {
+            bail!("Cannot open `-` in keyed mode");
         }
-        InputRole::Path => {
-            let (file, meta) = file_end::open_checked(path, forbidden)?;
-            Ok(OpenedInput::File(file, meta))
+        if let Some(forbid) = forbidden
+            && stdin_ctx.stdin_stream_id() == Some(forbid)
+        {
+            bail!("standard input is the checkfile; it cannot also be a file to check");
         }
+        if allow_stdin_file_fast_path
+            && role == InputRole::StdinDash
+            && let Some((file, meta)) = stdin_file()
+        {
+            return Ok(OpenedInput::StdinFile(file, meta));
+        }
+        #[cfg(unix)]
+        file_end::validate_byte_stream_fd(0)?;
+        #[cfg(windows)]
+        file_end::validate_stdin_handle()?;
+        Ok(OpenedInput::StdinStream)
+    } else {
+        let (file, meta) = file_end::open_checked(path, forbidden)?;
+        Ok(OpenedInput::File(file, meta))
     }
 }
 
@@ -1228,81 +1106,6 @@ pub(crate) fn update_from_counted(hasher: &mut blake3::convenience::Hasher, mut 
     })
 }
 
-fn write_hash_text(hash: &blake3::Hash, args: &Args, out: &mut OutBuf) -> err::Result<()> {
-    let take = usize::try_from(args.len()).expect("standard 32-byte mode len <= 32");
-    let mut hex_buf = [0u8; 2 * blake3::OUT_LEN];
-    encode_hex_stack(&hash.as_bytes()[..take], &mut hex_buf[..2 * take]);
-    out.write_bytes(&hex_buf[..2 * take])?;
-    Ok(())
-}
-
-/// Shared GNU/BSD checkfile line formatter accepting any digest-writing
-/// callback (`write_hash_text` or `write_hex_output`), preserving the zero-
-/// allocation path for plain UTF-8 names.
-fn write_formatted_line(path: &Path, format: args::TextFormat, out: &mut OutBuf, write_digest: impl FnOnce(&mut OutBuf) -> err::Result<()>) -> err::Result<()> {
-    if format == args::TextFormat::DigestOnly {
-        write_digest(out)?;
-    } else {
-        let FilepathString { filepath_string, is_escaped } = filepath_to_string(path);
-        if is_escaped {
-            out.write_bytes(b"\\")?;
-        }
-        if format == args::TextFormat::Bsd {
-            out.write_bytes(b"BLAKE3 (")?;
-            out.write_bytes(filepath_string.as_bytes())?;
-            out.write_bytes(b") = ")?;
-            write_digest(out)?;
-        } else {
-            write_digest(out)?;
-            out.write_bytes(b"  ")?;
-            out.write_bytes(filepath_string.as_bytes())?;
-        }
-    }
-    out.write_bytes(b"\n")?;
-    out.finish_line()?;
-    Ok(())
-}
-
-pub(crate) fn print_hash_output(hash: blake3::Hash, path: &Path, args: &Args, out: &mut OutBuf) -> err::Result<()> {
-    let take = usize::try_from(args.len()).expect("standard 32-byte mode len <= 32");
-    match args.output_format() {
-        args::OutputFormat::Raw => out.write_bytes(&hash.as_bytes()[..take]).map_err(Into::into),
-        args::OutputFormat::Text(format) => write_formatted_line(path, format, out, |out| write_hash_text(&hash, args, out)),
-    }
-}
-
-fn for_each_output_block<const N: usize>(mut output: blake3::OutputReader, mut len: u64, mut emit: impl FnMut(&[u8]) -> io::Result<()>) -> err::Result<()> {
-    let mut block = [0u8; N];
-    while len > 0 {
-        // Only the bytes asked for: the output's last bytes are no whole
-        // block, and filling one past its end is a panic.
-        let take_bytes = usize::try_from(cmp::min(len, N as u64)).expect("bounded by N");
-        output.fill(&mut block[..take_bytes]);
-        emit(&block[..take_bytes])?;
-        len -= take_bytes as u64;
-    }
-    Ok(())
-}
-
-fn write_hex_output(output: blake3::OutputReader, args: &Args, out: &mut OutBuf) -> err::Result<()> {
-    let mut hex_buf = [0u8; 2 * blake3::BLOCK_LEN];
-    for_each_output_block::<{ blake3::BLOCK_LEN }>(output, args.len(), |chunk| {
-        encode_hex_stack(chunk, &mut hex_buf[..2 * chunk.len()]);
-        out.write_bytes(&hex_buf[..2 * chunk.len()])
-    })
-}
-
-fn write_raw_output(output: blake3::OutputReader, args: &Args, out: &mut OutBuf) -> err::Result<()> {
-    for_each_output_block::<4096>(output, args.len(), |chunk| out.write_bytes(chunk))
-}
-
-fn print_output(output: blake3::OutputReader, path: &Path, args: &Args, out: &mut OutBuf) -> err::Result<()> {
-    match args.output_format() {
-        args::OutputFormat::Raw => write_raw_output(output, args, out),
-        args::OutputFormat::Text(format) => write_formatted_line(path, format, out, |out| write_hex_output(output, args, out)),
-    }
-}
-
 fn read_key_from_stdin() -> err::Result<[u8; blake3::KEY_LEN]> {
     #[cfg(unix)]
     file_end::validate_byte_stream_fd(0)?;
@@ -1319,201 +1122,6 @@ fn read_key_from_stdin() -> err::Result<[u8; blake3::KEY_LEN]> {
     }
 }
 
-struct FilepathString<'a> {
-    filepath_string: std::borrow::Cow<'a, str>,
-    is_escaped: bool,
-}
-
-/// Returns true for characters that can inject terminal control sequences,
-/// forge lines, or spoof displayed text (Trojan Source): ASCII C0 controls
-/// (`U+0000..=U+001F`), DEL (`U+007F`), Unicode C1 controls (`U+0080..=U+009F`,
-/// including 8-bit CSI `U+009B`), and bidirectional formatting overrides/isolates.
-fn is_terminal_hazard(ch: char) -> bool {
-    let cp = u32::from(ch);
-    cp < 0x20 || cp == 0x7f || (0x80..=0x9f).contains(&cp) || matches!(cp, 0x061c | 0x200e | 0x200f | 0x202a..=0x202e | 0x2066..=0x2069)
-}
-
-/// Escape terminal hazards (and `\` when `escape_backslash` is true) so hostile
-/// filenames, checkfile entries, or OS diagnostics can never emit raw control
-/// sequences or bidirectional overrides to stdout or stderr. Zero-allocation on
-/// plain printable UTF-8 strings.
-fn escape_terminal_text(raw: &str, escape_backslash: bool) -> std::borrow::Cow<'_, str> {
-    let needs_escape =
-        raw.bytes().any(|b| b < 0x20 || b == 0x7f || (escape_backslash && b == b'\\')) || (!raw.is_ascii() && raw.chars().any(is_terminal_hazard));
-    if !needs_escape {
-        return std::borrow::Cow::Borrowed(raw);
-    }
-    let mut escaped = String::with_capacity(raw.len() + 8);
-    for ch in raw.chars() {
-        match ch {
-            '\\' if escape_backslash => escaped.push_str("\\\\"),
-            '\n' => escaped.push_str("\\n"),
-            '\r' => escaped.push_str("\\r"),
-            '\t' => escaped.push_str("\\t"),
-            c if is_terminal_hazard(c) => {
-                use core::fmt::Write as _;
-                let cp = u32::from(c);
-                if cp <= 0x7f {
-                    let _ = write!(escaped, "\\x{cp:02x}");
-                } else {
-                    let _ = write!(escaped, "\\u{{{cp:04x}}}");
-                }
-            }
-            c => escaped.push(c),
-        }
-    }
-    std::borrow::Cow::Owned(escaped)
-}
-
-fn filepath_to_string(filepath: &Path) -> FilepathString<'_> {
-    let unicode_cow = filepath.to_string_lossy();
-    // On Windows, normalize directory backslashes to `/` matching official
-    // `b3sum`: keeps common Windows checkfiles readable and cross-platform
-    // portable, and pairs with forbidding `\` in Windows `--check` paths.
-    #[cfg(windows)]
-    let unicode_cow: std::borrow::Cow<'_, str> = if unicode_cow.contains('\\') { std::borrow::Cow::Owned(unicode_cow.replace('\\', "/")) } else { unicode_cow };
-    match escape_terminal_text(&unicode_cow, true) {
-        std::borrow::Cow::Borrowed(_) => FilepathString { filepath_string: unicode_cow, is_escaped: false },
-        std::borrow::Cow::Owned(escaped) => FilepathString { filepath_string: std::borrow::Cow::Owned(escaped), is_escaped: true },
-    }
-}
-
-fn hex_half_byte(b: u8) -> err::Result<u8> {
-    match b {
-        b'0'..=b'9' => Ok(b - b'0'),
-        b'a'..=b'f' => Ok(b - b'a' + 10),
-        _ => bail!("Invalid hex"),
-    }
-}
-
-fn check_for_invalid_characters(utf8_path: &str) -> err::Result<()> {
-    if utf8_path.contains('\0') {
-        bail!("Null character in path");
-    }
-    if utf8_path.contains('\u{FFFD}') {
-        bail!("Unicode replacement character in path");
-    }
-    Ok(())
-}
-
-fn unescape(mut path: &str) -> err::Result<String> {
-    let mut unescaped = String::with_capacity(path.len());
-    while let Some(i) = path.find('\\') {
-        ensure!(i < path.len() - 1, "Invalid backslash escape");
-        unescaped.push_str(&path[..i]);
-        let rest = &path[i + 1..];
-        let mut chars = rest.chars();
-        match chars.next().unwrap() {
-            'n' => {
-                unescaped.push('\n');
-                path = &rest[1..];
-            }
-            'r' => {
-                unescaped.push('\r');
-                path = &rest[1..];
-            }
-            't' => {
-                unescaped.push('\t');
-                path = &rest[1..];
-            }
-            '\\' => {
-                unescaped.push('\\');
-                path = &rest[1..];
-            }
-            'x' => {
-                let bytes = rest.as_bytes();
-                ensure!(bytes.len() >= 3, "Invalid backslash escape");
-                let hi = hex_half_byte(bytes[1]).map_err(|_| format_err!("Invalid backslash escape"))?;
-                let lo = hex_half_byte(bytes[2]).map_err(|_| format_err!("Invalid backslash escape"))?;
-                let val = 16 * hi + lo;
-                ensure!(val <= 0x7f, "Invalid backslash escape");
-                unescaped.push(char::from(val));
-                path = &rest[3..];
-            }
-            'u' => {
-                let after_brace = rest.strip_prefix("u{").ok_or_else(|| format_err!("Invalid backslash escape"))?;
-                let end = after_brace.find('}').ok_or_else(|| format_err!("Invalid backslash escape"))?;
-                let hex = &after_brace[..end];
-                ensure!((1..=6).contains(&hex.len()), "Invalid backslash escape");
-                let mut cp: u32 = 0;
-                for &b in hex.as_bytes() {
-                    let nib = hex_half_byte(b).map_err(|_| format_err!("Invalid backslash escape"))?;
-                    cp = (cp << 4) | u32::from(nib);
-                }
-                let ch = char::from_u32(cp).ok_or_else(|| format_err!("Invalid backslash escape"))?;
-                unescaped.push(ch);
-                path = &after_brace[end + 1..];
-            }
-            _ => bail!("Invalid backslash escape"),
-        }
-    }
-    unescaped.push_str(path);
-    unescaped.shrink_to_fit();
-    Ok(unescaped)
-}
-
-#[derive(Debug)]
-struct ParsedCheckLine {
-    /// Original escaped display text (`\...`), allocated ONLY when the line was
-    /// escaped. Ordinary unescaped paths display directly from `file_path` so
-    /// each path is allocated once.
-    escaped_display: Option<String>,
-    file_path: PathBuf,
-    expected_hash: blake3::Hash,
-}
-
-impl ParsedCheckLine {
-    fn display_str(&self) -> &str {
-        self.escaped_display.as_deref().unwrap_or_else(|| self.file_path.to_str().expect("checkfile paths are valid UTF-8"))
-    }
-
-    fn retained_bytes(&self) -> usize {
-        self.file_path.capacity() + self.escaped_display.as_ref().map_or(0, String::capacity)
-    }
-}
-
-fn parse_check_line(line: &str) -> err::Result<ParsedCheckLine> {
-    // Strip at most one trailing LF and one preceding CR (handles Windows CRLF
-    // manifests cleanly without silently eating extra control characters).
-    let line = line.strip_suffix('\n').unwrap_or(line);
-    let line = line.strip_suffix('\r').unwrap_or(line);
-    ensure!(!line.is_empty(), "Empty line");
-    let stripped = line.strip_prefix('\\');
-    let body = stripped.unwrap_or(line);
-
-    // The tagged form first: it is told by its start and its last `) = `, and
-    // its name may hold two spaces, which is how the other form is cut (a file
-    // named `a  b` made a line of --tag that --check called an invalid hash).
-    let Some((hash_text, file_str)) = body.strip_prefix("BLAKE3 (").and_then(|s| s.rsplit_once(") = ")).map(|(p, h)| (h, p)).or_else(|| body.split_once("  "))
-    else {
-        bail!("Invalid check line format");
-    };
-
-    let mut hash_bytes = [0; blake3::OUT_LEN];
-    let hex_bytes = hash_text.as_bytes();
-    ensure!(hex_bytes.len() == 2 * blake3::OUT_LEN, "Invalid hash length");
-    for (byte, pair) in hash_bytes.iter_mut().zip(hex_bytes.chunks_exact(2)) {
-        *byte = 16 * hex_half_byte(pair[0])? + hex_half_byte(pair[1])?;
-    }
-    let expected_hash: blake3::Hash = hash_bytes.into();
-
-    check_for_invalid_characters(file_str)?;
-    ensure!(!file_str.chars().any(is_terminal_hazard), "Control or bidirectional character in check line");
-
-    let (file_path_string, escaped_display) =
-        if stripped.is_some() { (unescape(file_str)?, Some("\\".to_string() + file_str)) } else { (file_str.to_string(), None) };
-    ensure!(!file_path_string.is_empty(), "empty file path");
-    check_for_invalid_characters(&file_path_string)?;
-    // On Windows, `b3sum` normalizes `\` to `/` on output; forbid `\` in
-    // checkfile paths (post-unescaping) so a Unix checkfile containing a
-    // literal `\` filename can never become a Windows directory separator.
-    if cfg!(windows) && file_path_string.contains('\\') {
-        bail!("Backslash in path");
-    }
-
-    Ok(ParsedCheckLine { escaped_display, file_path: file_path_string.into(), expected_hash })
-}
-
 pub(crate) fn file_worker_cap(args: &Args, total: usize) -> usize {
     if args.num_threads.is_some() { max_file_threads(total) } else { total }
 }
@@ -1521,7 +1129,7 @@ pub(crate) fn file_worker_cap(args: &Args, total: usize) -> usize {
 /// Hash `paths` in standard 32-byte mode (`seek == 0 && len <= 32`) across
 /// cores (using `linux_pipe` on Linux and worker threads elsewhere), invoking
 /// `on_ordered(idx, result)` in exact `0..paths.len()` order.
-fn hash_paths_32(
+pub(crate) fn hash_paths_32(
     args: &Args,
     paths: &[PathBuf],
     stdin_ctx: &StdinContext,
@@ -1707,16 +1315,6 @@ pub(crate) fn run_ordered_collector_inner<O: Send>(
 /// threads than a few only wait for one another, and the hashing threads
 /// would wait with them.
 const OUTBOARD_WRITERS: usize = 2;
-
-/// Escape control and bidirectional characters in stderr diagnostic paths so a
-/// hostile filename cannot forge additional log lines or inject terminal
-/// control sequences.
-fn sanitize_diag_path(path: &Path) -> std::borrow::Cow<'_, str> {
-    match escape_terminal_text(&path.to_string_lossy(), false) {
-        std::borrow::Cow::Borrowed(_) => path.to_string_lossy(),
-        std::borrow::Cow::Owned(s) => std::borrow::Cow::Owned(s),
-    }
-}
 
 /// Record one operand failure, flush buffered stdout before writing the
 /// diagnostic to stderr, and return `false` if stdout is now poisoned (caller
@@ -2040,372 +1638,6 @@ fn hash_inputs(args: &Args, stdin_ctx: &StdinContext, out: &mut OutBuf) -> u64 {
     failed
 }
 
-fn emit_checked_result(display: &str, expected_hash: blake3::Hash, res: err::Result<blake3::Hash>, args: &Args, out: &mut OutBuf) -> err::Result<bool> {
-    let safe_display = escape_terminal_text(display, false);
-    let found_hash = match res {
-        Ok(h) => h,
-        Err(e) => {
-            let err_text = e.to_string();
-            let safe_err = escape_terminal_text(&err_text, false);
-            out.write_bytes(format!("{safe_display}: FAILED ({safe_err})\n").as_bytes())?;
-            out.finish_line()?;
-            return Ok(false);
-        }
-    };
-    // Constant-time comparison (`blake3::Hash::eq`).
-    if expected_hash == found_hash {
-        if !args.quiet() {
-            out.write_bytes(safe_display.as_bytes())?;
-            out.write_bytes(b": OK\n")?;
-            out.finish_line()?;
-        }
-        Ok(true)
-    } else {
-        out.write_bytes(safe_display.as_bytes())?;
-        out.write_bytes(b": FAILED\n")?;
-        out.finish_line()?;
-        Ok(false)
-    }
-}
-
-/// Hard byte cap on one `--check` line (1 MiB, well above any OS path limit +
-/// escapes + digest) so pointing `--check` at a giant newline-free file cannot
-/// exhaust memory before reporting a parse error.
-const MAX_CHECK_LINE_BYTES: usize = 1 << 20;
-
-/// Hard byte budget on retained path/display payload across one `--check` batch
-/// (8 MiB), so a manifest of up to `CHECK_CHUNK` long lines cannot retain
-/// gigabytes of paths before hashing and draining.
-const MAX_CHECK_BATCH_BYTES: usize = 8 << 20;
-
-/// Ordinary batchable file entry: the `PathBuf` lives once in
-/// `batch_paths[batch_idx]` (zero duplicate `PathBuf` clone); `escaped_display`
-/// is `Some` only when the manifest line used backslash escaping.
-struct BatchFile {
-    escaped_display: Option<String>,
-    expected_hash: blake3::Hash,
-    batch_idx: usize,
-}
-
-/// One classified check record; `F` is `ParsedCheckLine` while pending and
-/// `BatchFile` once admitted to a batch.
-enum CheckRecord<F> {
-    ParseErr(err::Error),
-    Own(ParsedCheckLine),
-    Stdin(ParsedCheckLine),
-    File(F),
-}
-
-impl CheckRecord<ParsedCheckLine> {
-    fn retained_bytes(&self) -> usize {
-        match self {
-            CheckRecord::ParseErr(_) => 64,
-            CheckRecord::Own(p) | CheckRecord::Stdin(p) | CheckRecord::File(p) => p.retained_bytes(),
-        }
-    }
-
-    fn map_file<G>(self, f: impl FnOnce(ParsedCheckLine) -> G) -> CheckRecord<G> {
-        match self {
-            CheckRecord::ParseErr(e) => CheckRecord::ParseErr(e),
-            CheckRecord::Own(p) => CheckRecord::Own(p),
-            CheckRecord::Stdin(p) => CheckRecord::Stdin(p),
-            CheckRecord::File(p) => CheckRecord::File(f(p)),
-        }
-    }
-}
-
-/// Read one line from `reader` with a hard byte bound `max_bytes`, draining
-/// any oversized remainder up to `\n` or EOF without allocating, and borrowing
-/// validated UTF-8 directly from `raw`.
-fn read_check_line_bounded<'a>(reader: &mut impl BufRead, raw: &'a mut Vec<u8>, max_bytes: usize) -> io::Result<Option<Result<&'a str, err::Error>>> {
-    raw.clear();
-    let mut too_long = false;
-    loop {
-        let avail = match reader.fill_buf() {
-            Ok(buf) => buf,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e),
-        };
-        if avail.is_empty() {
-            break;
-        }
-        let newline = avail.iter().position(|&b| b == b'\n');
-        let take = newline.map_or(avail.len(), |pos| pos + 1);
-        if !too_long {
-            too_long = take > max_bytes - raw.len();
-            if !too_long {
-                raw.extend_from_slice(&avail[..take]);
-            }
-        }
-        reader.consume(take);
-        if newline.is_some() {
-            break;
-        }
-    }
-    if too_long {
-        return Ok(Some(Err(format_err!("Check line exceeds maximum length"))));
-    }
-    if raw.is_empty() {
-        return Ok(None);
-    }
-    match std::str::from_utf8(raw) {
-        Ok(s) => Ok(Some(Ok(s))),
-        Err(_) => Ok(Some(Err(format_err!("Invalid UTF-8 in check line")))),
-    }
-}
-
-/// Collect up to `max_entries` check entries whose total retained path/display
-/// bytes stay strictly within `max_batch_bytes` (without overshooting on a
-/// second entry; an oversized record is stashed in `pending` for the next batch,
-/// while a single record when `entries.is_empty()` is always accepted for
-/// forward progress). Returns `Ok(true)` when EOF was reached AND `pending` is
-/// empty.
-fn collect_check_batch(
-    reader: &mut impl BufRead,
-    raw_line: &mut Vec<u8>,
-    pending: &mut Option<CheckRecord<ParsedCheckLine>>,
-    entries: &mut Vec<CheckRecord<BatchFile>>,
-    batch_paths: &mut Vec<PathBuf>,
-    max_entries: usize,
-    max_batch_bytes: usize,
-    max_line_bytes: usize,
-    stdin_ctx: &StdinContext,
-    is_the_checkfile: &impl Fn(&Path) -> bool,
-) -> io::Result<bool> {
-    entries.clear();
-    batch_paths.clear();
-    let mut retained_bytes: usize = 0;
-    while entries.len() < max_entries {
-        let rec = match pending.take() {
-            Some(r) => r,
-            None => {
-                let Some(line_res) = read_check_line_bounded(reader, raw_line, max_line_bytes)? else {
-                    return Ok(true);
-                };
-                match line_res.and_then(parse_check_line) {
-                    Err(e) => CheckRecord::ParseErr(e),
-                    Ok(parsed) if is_the_checkfile(&parsed.file_path) => CheckRecord::Own(parsed),
-                    Ok(parsed) if matches!(stdin_ctx.classify(&parsed.file_path), InputRole::StdinDash | InputRole::StdinStreamAlias) => {
-                        CheckRecord::Stdin(parsed)
-                    }
-                    Ok(parsed) => CheckRecord::File(parsed),
-                }
-            }
-        };
-        // Stdin records act as ordering barriers so a later named FIFO in the
-        // same batch is never opened before stdin has been consumed (preventing
-        // single-producer stdin->FIFO deadlocks even under `--num-threads 1`).
-        let is_stdin_rec = matches!(rec, CheckRecord::Stdin(_));
-        if is_stdin_rec && !entries.is_empty() {
-            *pending = Some(rec);
-            return Ok(false);
-        }
-        let rec_bytes = rec.retained_bytes();
-        if !entries.is_empty() && retained_bytes.saturating_add(rec_bytes) > max_batch_bytes {
-            *pending = Some(rec);
-            return Ok(false);
-        }
-        retained_bytes = retained_bytes.saturating_add(rec_bytes);
-        entries.push(rec.map_file(|parsed| {
-            let batch_idx = batch_paths.len();
-            batch_paths.push(parsed.file_path);
-            BatchFile { escaped_display: parsed.escaped_display, expected_hash: parsed.expected_hash, batch_idx }
-        }));
-        if is_stdin_rec {
-            return Ok(false);
-        }
-    }
-    Ok(false)
-}
-
-enum CheckfileSource {
-    File(File),
-    Stdin(file_end::RawStdin),
-}
-
-/// Owning reader for a checkfile source, binding every positioned `pread`
-/// reader to the lifetime of its open descriptor instead of a raw fd.
-struct CheckfileReader {
-    source: CheckfileSource,
-    #[cfg(target_os = "macos")]
-    offset: Option<u64>,
-}
-
-impl Read for CheckfileReader {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        #[cfg(target_os = "macos")]
-        if let Some(ref mut offset) = self.offset {
-            use std::os::fd::AsFd;
-            let fd = match &self.source {
-                CheckfileSource::File(f) => f.as_fd(),
-                CheckfileSource::Stdin(s) => s.as_fd(),
-            };
-            return file_end::pread_at(fd, offset, buf);
-        }
-        match &mut self.source {
-            CheckfileSource::File(f) => f.read(buf),
-            CheckfileSource::Stdin(s) => s.read(buf),
-        }
-    }
-}
-
-fn check_one_checkfile(path: &Path, args: &Args, stdin_ctx: &StdinContext, files_failed: &mut u64, out: &mut OutBuf) -> err::Result<()> {
-    #[cfg(target_os = "macos")]
-    use std::os::fd::AsFd;
-    const CHECK_CHUNK: usize = 4096;
-
-    let own: Option<StreamId>;
-    let checkfile_is_stdin;
-    let reader: CheckfileReader = match stdin_ctx.classify(path) {
-        role @ (InputRole::StdinDash | InputRole::StdinStreamAlias) => {
-            checkfile_is_stdin = true;
-            let stdin_reader = file_end::RawStdin::new();
-            #[cfg(unix)]
-            let meta = file_end::validate_byte_stream_fd(0)?;
-            #[cfg(windows)]
-            let meta = file_end::validate_stdin_handle()?;
-            own = (meta.kind == file_end::FileKind::Stream).then_some(meta.id);
-            #[cfg(target_os = "macos")]
-            let offset = if role == InputRole::StdinDash && meta.kind == file_end::FileKind::Regular {
-                Some(file_end::current_fd_offset(stdin_reader.as_fd())?)
-            } else {
-                None
-            };
-            let _ = role;
-            CheckfileReader {
-                source: CheckfileSource::Stdin(stdin_reader),
-                #[cfg(target_os = "macos")]
-                offset,
-            }
-        }
-        InputRole::Path => {
-            #[cfg(unix)]
-            let (file, meta) = {
-                use std::os::fd::AsRawFd;
-                let file = file_end::open_with_ring_eviction(|| File::open(path))?;
-                let meta = file_end::validate_byte_stream_fd(file.as_raw_fd())?;
-                (file, meta)
-            };
-            #[cfg(windows)]
-            let (file, meta) = {
-                let file = file_end::open_with_ring_eviction(|| file_end::open_win_read(path))?;
-                let meta = file_end::validate_file_handle(&file)?;
-                (file, meta)
-            };
-            own = (meta.kind == file_end::FileKind::Stream).then_some(meta.id);
-            checkfile_is_stdin = own.is_some() && own == stdin_ctx.stdin_stream_id();
-            // On macOS, ANY named regular checkfile (including a local symlink
-            // to `/dev/fd/N`) reads from byte 0 via positioned `pread` so it
-            // neither skips earlier records nor advances a shared parent cursor.
-            #[cfg(target_os = "macos")]
-            let offset = if meta.kind == file_end::FileKind::Regular { Some(0) } else { None };
-            CheckfileReader {
-                source: CheckfileSource::File(file),
-                #[cfg(target_os = "macos")]
-                offset,
-            }
-        }
-    };
-    let check_buf_cap = min_packet_read_len().max(64 * 1024);
-    let mut bufreader = io::BufReader::with_capacity(check_buf_cap, reader);
-
-    // The checkfile's own stream, by any name (few checkfiles are
-    // streams: for those every entry is looked at, AND the actual opened
-    // descriptor is checked again against `own` before any bytes are read).
-    let is_the_checkfile = |entry: &Path| {
-        if matches!(stdin_ctx.classify(entry), InputRole::StdinDash | InputRole::StdinStreamAlias) {
-            return checkfile_is_stdin;
-        }
-        if own.is_some_and(|own| file_end::path_matches_stream(entry, own)) {
-            return true;
-        }
-        false
-    };
-
-    let mut raw_line = Vec::new();
-    let mut pending = None;
-    let mut entries = Vec::new();
-    let mut batch_paths = Vec::new();
-    let mut eof = false;
-    let mut saw_line = false;
-
-    // On an interactive terminal, check and emit one entry at a time so
-    // progress appears immediately and a later blocking FIFO or slow manifest
-    // cannot hold back earlier results. Keep full batching for redirected
-    // output.
-    let batch_limit = if out.is_line_flushed() { 1 } else { CHECK_CHUNK };
-
-    let loop_res: err::Result<()> = (|| {
-        while !eof {
-            eof = collect_check_batch(
-                &mut bufreader,
-                &mut raw_line,
-                &mut pending,
-                &mut entries,
-                &mut batch_paths,
-                batch_limit,
-                MAX_CHECK_BATCH_BYTES,
-                MAX_CHECK_LINE_BYTES,
-                stdin_ctx,
-                &is_the_checkfile,
-            )?;
-            if entries.is_empty() {
-                break;
-            }
-            saw_line = true;
-
-            let mut batch_results: Vec<Option<err::Result<blake3::Hash>>> = (0..batch_paths.len()).map(|_| None).collect();
-            hash_paths_32(args, &batch_paths, stdin_ctx, own, &mut |idx, res| {
-                batch_results[idx] = Some(res);
-                true
-            });
-
-            for entry in entries.drain(..) {
-                let ok = match entry {
-                    CheckRecord::ParseErr(e) => {
-                        let _ = out.flush();
-                        eprintln_safe!("{}: {}", NAME, e);
-                        false
-                    }
-                    CheckRecord::Own(parsed) => {
-                        let what = if checkfile_is_stdin { "standard input is the checkfile; it" } else { "this checkfile is a stream, and" };
-                        emit_checked_result(parsed.display_str(), parsed.expected_hash, Err(format_err!("{what} cannot also be a file to check")), args, out)?
-                    }
-                    CheckRecord::Stdin(parsed) => {
-                        let res = hash_path_hash(args, &parsed.file_path, stdin_ctx, own);
-                        emit_checked_result(parsed.display_str(), parsed.expected_hash, res, args, out)?
-                    }
-                    CheckRecord::File(BatchFile { escaped_display, expected_hash, batch_idx }) => {
-                        let res = batch_results[batch_idx].take().expect("every batch path hashed");
-                        let display = escaped_display.as_deref().unwrap_or_else(|| batch_paths[batch_idx].to_str().expect("checkfile paths are valid UTF-8"));
-                        emit_checked_result(display, expected_hash, res, args, out)?
-                    }
-                };
-                if !ok {
-                    *files_failed = files_failed.saturating_add(1);
-                }
-            }
-        }
-        Ok(())
-    })();
-    // Advance fd 0's shared offset to match all bytes consumed from the
-    // checkfile even when the loop terminated early on an I/O or write error.
-    #[cfg(target_os = "macos")]
-    let seek_res = {
-        let buffered = bufreader.buffer().len() as u64;
-        if let CheckfileReader { source: CheckfileSource::Stdin(stdin), offset: Some(offset) } = bufreader.into_inner() {
-            file_end::set_fd_offset(stdin.as_fd(), offset.saturating_sub(buffered))
-        } else {
-            Ok(())
-        }
-    };
-    loop_res?;
-    #[cfg(target_os = "macos")]
-    seek_res?;
-    ensure!(saw_line, "no checksum entries");
-    Ok(())
-}
-
 #[cfg(unix)]
 fn explain_sigbus() {
     static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -2525,10 +1757,10 @@ mod test {
     #[test]
     fn test_args_basics_and_conflicts() {
         blake3::initialize();
-        assert_eq!(parse_from(["b3sum", "--help"]), Ok(ParseOutcome::Help));
-        assert_eq!(parse_from(["b3sum", "-h"]), Ok(ParseOutcome::Help));
-        assert_eq!(parse_from(["b3sum", "--version"]), Ok(ParseOutcome::Version));
-        assert_eq!(parse_from(["b3sum", "-V"]), Ok(ParseOutcome::Version));
+        assert_eq!(parse_from(["b3sum", "--help"]).unwrap(), ParseOutcome::Help);
+        assert_eq!(parse_from(["b3sum", "-h"]).unwrap(), ParseOutcome::Help);
+        assert_eq!(parse_from(["b3sum", "--version"]).unwrap(), ParseOutcome::Version);
+        assert_eq!(parse_from(["b3sum", "-V"]).unwrap(), ParseOutcome::Version);
 
         let Ok(ParseOutcome::Parsed(p)) = parse_from(["b3sum", "-l64", "--seek=8", "--num-threads", "2", "--", "-weird"]) else {
             panic!("expected parsed");
@@ -2572,14 +1804,14 @@ mod test {
         // Under cargo-nextest stdout is redirected to a pipe (not a terminal):
         // OutBuf must keep line bytes buffered across finish_line() until
         // OUT_BUF_CAP or explicit flush(), preserving piped batching (#465).
-        let mut out = crate::OutBuf { buf: Vec::with_capacity(crate::OUT_BUF_CAP), poisoned: false, flush_each_line: false, wrote_any: false };
+        let mut out = crate::OutBuf::new_buffered_for_test();
         assert!(!out.is_line_flushed());
         out.write_bytes(b"abc  file\n").unwrap();
         out.finish_line().unwrap();
-        assert_eq!(out.buf.as_slice(), b"abc  file\n", "redirected OutBuf must retain bytes across finish_line");
+        assert_eq!(out.buffered_bytes(), b"abc  file\n", "redirected OutBuf must retain bytes across finish_line");
         // With line flushing enabled, finish_line drains the buffer immediately.
-        out.flush_each_line = true;
+        out.set_line_flushed_for_test(true);
         out.finish_line().unwrap();
-        assert!(out.buf.is_empty(), "terminal OutBuf must drain on finish_line");
+        assert!(out.buffered_bytes().is_empty(), "terminal OutBuf must drain on finish_line");
     }
 }

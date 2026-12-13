@@ -2,7 +2,7 @@
 
 All notable changes to `b3sums` (`b3sum` CLI) are documented in this file.
 
-## Unreleased (0.17.0 candidate)
+## 0.17.0 — 2026-12-13
 
 ### Features
 - **Tier 1 Windows x86-64 support** (`x86_64-pc-windows-msvc` and reproducible container-built `x86_64-pc-windows-gnu.exe` with zero third-party runtime dependencies on Windows and zero non-OS DLL imports):

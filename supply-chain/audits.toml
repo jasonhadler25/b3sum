@@ -34,6 +34,12 @@ criteria = "agent-safe-to-deploy"
 version = "0.16.0+5df9c97022e6db0e6704569acae159002db9b052"
 notes = "First-party Servil Software Factory release v0.16.0+blake3-a03d783d115b53fa52af147087c1f6f6c2d550b4c01a868d2768868644a171d2: two-family cumulative RC delta audit plus pre-release hardening audit (0 blocking findings), release-check 13/13, long-proofs, byte-identical crates.io archives."
 
+[[audits.blake3-servil]]
+who = "John Servil <johnservil@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+version = "0.20.0+5d7c17810c5c5d1cd4ccf6d8df2e6f29d504d822"
+notes = "First-party Servil Software Factory release v0.20.0+blake3-fe0acd928abee9e8997d74321e5a7ed944fb6a87e2ded43b677803d089d38ac1 (commit b11ce5e5f980; byte-reproducible .crate SHA-256 05aeba46462e3de2fe7ab167b5342794da5e7de13d4a99f48223a856892b9f0d, BLAKE3 65ff41f9b1ac944acff658fba22d24d50baa850c5f34e4c80c8b29d906a06847): Tier 1 Windows x86-64, 20/20 long-proofs, 13/13 release-check, two-family cumulative high-reasoning audits (Gemini 3.1 Pro + GPT-5.4)."
+
 [[audits.blake3-servil-core]]
 who = "John Servil <john@servil.dev>"
 criteria = "agent-safe-to-deploy"
@@ -52,6 +58,12 @@ criteria = "agent-safe-to-deploy"
 version = "0.16.0+5df9c97022e6db0e6704569acae159002db9b052"
 notes = "First-party Servil Software Factory release v0.16.0+blake3-a03d783d115b53fa52af147087c1f6f6c2d550b4c01a868d2768868644a171d2: two-family cumulative RC delta audit plus pre-release hardening audit (0 blocking findings), release-check 13/13, long-proofs, zero third-party runtime deps, byte-identical crates.io archives."
 
+[[audits.blake3-servil-core]]
+who = "John Servil <johnservil@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+version = "0.20.0+5d7c17810c5c5d1cd4ccf6d8df2e6f29d504d822"
+notes = "First-party Servil Software Factory release v0.20.0+blake3-fe0acd928abee9e8997d74321e5a7ed944fb6a87e2ded43b677803d089d38ac1 (commit b11ce5e5f980; byte-reproducible .crate SHA-256 7c228752fe5d5886ec5c7ac3b915c969931eb6e5cb340631e3348f8f281726dc, BLAKE3 ccbc34176ddc8bfd5f5c85e650fdfc710618525db65cc99431077bb3c3391109): Tier 1 Windows x86-64, 20/20 long-proofs, 13/13 release-check, two-family cumulative high-reasoning audits (Gemini 3.1 Pro + GPT-5.4)."
+
 [[audits.blake3-servil-version]]
 who = "John Servil <john@servil.dev>"
 criteria = "agent-safe-to-deploy"
@@ -69,3 +81,9 @@ who = "John Servil <john@servil.dev>"
 criteria = "agent-safe-to-deploy"
 version = "0.16.0+5df9c97022e6db0e6704569acae159002db9b052"
 notes = "First-party Servil Software Factory release v0.16.0+blake3-a03d783d115b53fa52af147087c1f6f6c2d550b4c01a868d2768868644a171d2: build-version metadata crate, zero runtime deps, byte-identical crates.io archives."
+
+[[audits.blake3-servil-version]]
+who = "John Servil <johnservil@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+version = "0.20.0+5d7c17810c5c5d1cd4ccf6d8df2e6f29d504d822"
+notes = "First-party Servil Software Factory zero-unsafe no_std version-metadata crate for v0.20.0 (byte-reproducible .crate SHA-256 925ffc479a6f7190cda725b45a2794895a695a5486fc216d61e6c6e897cbae16, BLAKE3 ac40d1b0ff464930e94830dcc6bd088a578c197e9630e783d58fb534cc7e6228)."

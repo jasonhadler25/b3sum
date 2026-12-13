@@ -43,13 +43,17 @@ use std::io;
 use std::io::prelude::*;
 use std::path::{Path, PathBuf};
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod unit_tests;
 
 const NAME: &str = "b3sum";
 
 #[cfg(target_os = "linux")]
 mod direct;
+#[cfg(unix)]
+mod file_end;
+#[cfg(windows)]
+#[path = "win_io.rs"]
 mod file_end;
 #[cfg(target_os = "linux")]
 mod linux_pipe;
@@ -58,6 +62,7 @@ mod numa;
 mod outboard;
 #[cfg(target_os = "linux")]
 mod uring;
+mod win_glob;
 
 use file_end::StreamId;
 use file_end::{HashRead, InputRole, SMALL_MEM_CAP, StdinContext};
@@ -84,6 +89,7 @@ struct Args {
     base_hasher: blake3::convenience::Hasher,
 }
 
+#[cfg(unix)]
 fn print_and_exit(bytes: &[u8]) -> ! {
     let (_, res) = write_all_stdout(bytes);
     if let Err(e) = res {
@@ -106,9 +112,29 @@ fn print_and_exit(bytes: &[u8]) -> ! {
     unsafe { libc::_exit(0) }
 }
 
+#[cfg(windows)]
+fn print_and_exit(bytes: &[u8]) -> ! {
+    let (_, res) = write_all_stdout(bytes);
+    if let Err(e) = res {
+        eprintln_safe!("{NAME}: {e}");
+        let _ = io::stderr().flush();
+        std::process::exit(1);
+    }
+    if let Err(e) = file_end::flush_stdout_on_exit() {
+        eprintln_safe!("{NAME}: {e}");
+        let _ = io::stderr().flush();
+        std::process::exit(1);
+    }
+    std::process::exit(0);
+}
+
 impl Args {
     fn parse() -> err::Result<Self> {
-        let parsed = match args::parse_from(std::env::args_os()) {
+        #[cfg(unix)]
+        let parsed = args::parse_from(std::env::args_os());
+        #[cfg(windows)]
+        let parsed = args::parse_from_with_globs(win_glob::tagged_args_os());
+        let parsed = match parsed {
             Ok(ParseOutcome::Parsed(parsed)) => parsed,
             Ok(ParseOutcome::Help) => print_and_exit(args::HELP_TEXT.as_bytes()),
             Ok(ParseOutcome::Version) => print_and_exit(concat!("b3sums ", env!("B3SUM_BUILD_VERSION"), "\n").as_bytes()),
@@ -214,6 +240,7 @@ impl Args {
     /// shortened file stops the process when its lost pages are read
     /// (`explain_sigbus`). (BLAKE3 #432: the option was accepted and did
     /// nothing.)
+    #[cfg(unix)]
     pub(crate) fn map(&self, file: &impl std::os::fd::AsRawFd, len: u64) -> Option<mmap::Mmap> {
         if self.no_mmap {
             return None;
@@ -224,6 +251,12 @@ impl Args {
         // must not be modified concurrently while hashed (pass `--no-mmap`
         // for mutable inputs; truncation triggers `explain_sigbus`).
         unsafe { mmap::Mmap::map(file, len) }.ok()
+    }
+
+    #[cfg(not(unix))]
+    pub(crate) fn map(&self, _file: &File, _len: u64) -> Option<mmap::Mmap> {
+        let _ = self.no_mmap;
+        None
     }
 
     fn keyed(&self) -> bool {
@@ -346,12 +379,18 @@ fn write_all_with(mut bytes: &[u8], mut write_once: impl FnMut(&[u8]) -> io::Res
     (written, Ok(()))
 }
 
+#[cfg(unix)]
 fn write_all_stdout(bytes: &[u8]) -> (usize, io::Result<()>) {
     write_all_with(bytes, |chunk| {
         // Sound: a write of `chunk`, a slice held here, to standard output.
         let rc = unsafe { libc::write(1, chunk.as_ptr().cast(), chunk.len()) };
         if rc < 0 { Err(io::Error::last_os_error()) } else { Ok(rc as usize) }
     })
+}
+
+#[cfg(windows)]
+fn write_all_stdout(bytes: &[u8]) -> (usize, io::Result<()>) {
+    write_all_with(bytes, file_end::write_stdout_once)
 }
 
 #[inline]
@@ -377,6 +416,7 @@ pub(crate) fn hash_slice_32(mode: blake3::Mode<'_>, bytes: &[u8]) -> blake3::Has
 /// Whether `path` is the operand that stands for standard input: `-`
 /// itself. (Paths compare by their parts, so `-/` and `-/.` were taken
 /// for it too, and a file of that name was never opened.)
+#[cfg(unix)]
 pub(crate) fn is_stdin(path: &Path) -> bool {
     path.as_os_str() == "-"
 }
@@ -443,7 +483,10 @@ fn open_input(args: &Args, path: &Path, stdin_ctx: &StdinContext, forbidden: Opt
             {
                 return Ok(OpenedInput::StdinFile(file, meta));
             }
+            #[cfg(unix)]
             file_end::validate_byte_stream_fd(0)?;
+            #[cfg(windows)]
+            file_end::validate_stdin_handle()?;
             Ok(OpenedInput::StdinStream)
         }
         InputRole::Path => {
@@ -463,14 +506,19 @@ pub(crate) fn hash_path_hash(args: &Args, path: &Path, stdin_ctx: &StdinContext,
         }
         OpenedInput::StdinFile(file, meta) => {
             // `b3sum < file`: advance fd 0 to the exact byte count hashed if the
-            // fast path (mmap/pread/direct/ring) left its descriptor cursor at 0.
+            // fast path (mmap/pread/direct/ring/win-overlapped) left its cursor at 0.
             let hr = hash_open_file_with_meta(args, file, meta)?;
             if !hr.cursor_moved && hr.bytes_hashed > 0 {
-                // Sound: `lseek` on open descriptor 0 touches no memory.
-                let rc = unsafe { libc::lseek(0, hr.bytes_hashed as libc::off_t, libc::SEEK_SET) };
-                if rc < 0 {
-                    return Err(io::Error::last_os_error().into());
+                #[cfg(unix)]
+                {
+                    // Sound: `lseek` on open descriptor 0 touches no memory.
+                    let rc = unsafe { libc::lseek(0, hr.bytes_hashed as libc::off_t, libc::SEEK_SET) };
+                    if rc < 0 {
+                        return Err(io::Error::last_os_error().into());
+                    }
                 }
+                #[cfg(windows)]
+                file_end::advance_stdin_cursor(hr.bytes_hashed)?;
             }
             Ok(hr.hash)
         }
@@ -483,6 +531,7 @@ pub(crate) fn hash_path_hash(args: &Args, path: &Path, stdin_ctx: &StdinContext,
 /// caller moves it past the consumed bytes once hashed). Uses `fstat(0)`
 /// and `lseek(0, 0, SEEK_CUR)` first so no spare descriptor is touched
 /// unless needed, returning the already-queried [`file_end::FdMeta`].
+#[cfg(unix)]
 fn stdin_file() -> Option<(File, file_end::FdMeta)> {
     use std::os::fd::AsFd;
     file_end::ensure_readable_fd(0).ok()?;
@@ -496,6 +545,11 @@ fn stdin_file() -> Option<(File, file_end::FdMeta)> {
         return None;
     }
     Some((File::from(io::stdin().as_fd().try_clone_to_owned().ok()?), meta))
+}
+
+#[cfg(windows)]
+fn stdin_file() -> Option<(File, file_end::FdMeta)> {
+    file_end::stdin_file()
 }
 
 /// Stream an already-opened `file` sequentially to actual EOF without creating
@@ -512,14 +566,14 @@ pub(crate) fn hash_open_file_streaming_with_meta(args: &Args, file: File, fd_met
 }
 
 /// Test convenience wrapper for hashing an open file without pre-queried metadata.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn hash_open_file(args: &Args, file: File) -> err::Result<blake3::Hash> {
     Ok(hash_open_file_ex(args, file)?.hash)
 }
 
 /// Hash an already-opened `file`, querying `fstat` once and forwarding to
 /// [`hash_open_file_with_meta`].
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn hash_open_file_ex(args: &Args, file: File) -> err::Result<HashRead> {
     use std::os::fd::AsRawFd;
     let meta = file_end::fstat_fd(file.as_raw_fd())?;
@@ -530,10 +584,38 @@ pub(crate) fn hash_open_file_ex(args: &Args, file: File) -> err::Result<HashRead
 /// returning the digest along with exact byte count and whether the file
 /// descriptor's cursor was advanced.
 pub(crate) fn hash_open_file_with_meta(args: &Args, mut file: File, fd_meta: file_end::FdMeta) -> err::Result<HashRead> {
+    #[cfg(unix)]
     {
         use std::os::fd::AsRawFd;
         file_end::ensure_byte_stream_fd(file.as_raw_fd(), fd_meta.mode_type)?;
     }
+    #[cfg(windows)]
+    if fd_meta.is_file() {
+        let size = fd_meta.len;
+        if size <= (2 * file_end::PARALLEL_PIECE) as u64 {
+            let cap = (usize::try_from(size).expect("size <= 2 MiB") + 1).max(4096).min(SMALL_MEM_CAP + 1);
+            return Ok(file_end::hash_small_sequential(args.mode, &mut file, cap)?);
+        }
+        let pieces = usize::try_from(size).map_or(usize::MAX, |n| n.div_ceil(file_end::PARALLEL_PIECE));
+        let budget = if args.num_threads.is_some() { pool_threads().get() } else { threads().get() };
+        let want_workers = file_end::optimal_parallel_threads(budget, args.num_threads.is_some(), pieces);
+        let permits = DirectPermits::acquire(want_workers.saturating_sub(1));
+        let workers = 1 + permits.extra;
+        let par_res = file_end::hash_large_file_parallel(args.mode, &file, size, workers);
+        drop(permits);
+        match par_res {
+            Ok(h) => return Ok(HashRead { hash: h, bytes_hashed: size, cursor_moved: false }),
+            Err(file_end::ParallelFailure::Err(e)) => return Err(e.into()),
+            Err(file_end::ParallelFailure::Changed | file_end::ParallelFailure::Unavailable) => {
+                // Concurrently grown/shrunk file or non-overlappable handle: stream
+                // the already-open handle sequentially to real EOF.
+                let mut hasher = args.base_hasher.clone();
+                let bytes_hashed = update_from_counted(&mut hasher, file)?;
+                return Ok(HashRead { hash: hasher.finalize(), bytes_hashed, cursor_moved: true });
+            }
+        }
+    }
+    #[cfg(unix)]
     if fd_meta.is_file() {
         let size = fd_meta.len;
         if size < MAP_LEN as u64 {
@@ -691,12 +773,17 @@ fn hash_path(args: &Args, path: &Path, stdin_ctx: &StdinContext) -> err::Result<
     Ok(output_reader)
 }
 
+#[cfg(unix)]
 const HOLD_BYTES: u64 = 1 << 30;
+#[cfg(unix)]
 const HOLD_MAPS: usize = 2048;
+#[cfg(unix)]
 static HELD_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(unix)]
 static HELD_MAPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Cached OS virtual memory page size, validated positive once.
+#[cfg(unix)]
 pub(crate) fn page_size() -> usize {
     static PAGE_SIZE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *PAGE_SIZE.get_or_init(|| {
@@ -706,6 +793,7 @@ pub(crate) fn page_size() -> usize {
     })
 }
 
+#[cfg(unix)]
 pub(crate) fn hold(map: mmap::Mmap) {
     use std::sync::atomic::Ordering;
     let page = page_size() as u64;
@@ -720,9 +808,12 @@ pub(crate) fn hold(map: mmap::Mmap) {
     HELD_MAPS.fetch_sub(1, Ordering::Relaxed);
 }
 
+#[cfg(not(unix))]
+pub(crate) fn hold(_map: mmap::Mmap) {}
+
 /// Reserve all but `remaining_pages` of the hold budget in tests without mapping
 /// a multi-GiB sparse filler (`RLIMIT_AS`-safe on 4 KiB and 64 KiB kernels; #568).
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn set_hold_budget_remaining_for_test(remaining_pages: u64) {
     let remain_bytes = remaining_pages.saturating_mul(page_size() as u64);
     assert!(remain_bytes <= HOLD_BYTES);
@@ -746,6 +837,7 @@ fn mapped(args: &Args, file: &File, len: u64) -> Option<mmap::Mmap> {
     resident(&map).then_some(map)
 }
 
+#[cfg(unix)]
 pub(crate) fn resident(map: &mmap::Mmap) -> bool {
     if map.is_empty() {
         return false;
@@ -755,6 +847,11 @@ pub(crate) fn resident(map: &mmap::Mmap) -> bool {
     // 1-byte output buffer; `mincore` queries residency without dereferencing.
     let rc = unsafe { libc::mincore(map.as_ptr() as *mut libc::c_void, 1, (&mut vec as *mut u8).cast()) };
     rc == 0 && vec & 1 == 1
+}
+
+#[cfg(not(unix))]
+pub(crate) fn resident(_map: &mmap::Mmap) -> bool {
+    false
 }
 
 pub(crate) const MAP_LEN: usize = POOL_LEN;
@@ -940,13 +1037,13 @@ impl Drop for FileThreadsGuard {
 
 /// Shared lease of extra helper threads for `direct::hash` under strict
 /// `--num-threads` budgeting, serialized atomically with pool initialization.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
 pub(crate) struct DirectPermits {
     pub(crate) extra: usize,
     leased: bool,
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
 impl DirectPermits {
     pub(crate) fn acquire(want_extra: usize) -> Self {
         if want_extra == 0 {
@@ -966,7 +1063,7 @@ impl DirectPermits {
     }
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
 impl Drop for DirectPermits {
     fn drop(&mut self) {
         if self.leased && self.extra > 0 {
@@ -976,7 +1073,7 @@ impl Drop for DirectPermits {
     }
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
 pub(crate) fn pool_threads() -> std::num::NonZeroUsize {
     let b = lock_budget();
     let leased_direct = if b.strict { b.leased_direct } else { 0 };
@@ -1207,7 +1304,10 @@ fn print_output(output: blake3::OutputReader, path: &Path, args: &Args, out: &mu
 }
 
 fn read_key_from_stdin() -> err::Result<[u8; blake3::KEY_LEN]> {
+    #[cfg(unix)]
     file_end::validate_byte_stream_fd(0)?;
+    #[cfg(windows)]
+    file_end::validate_stdin_handle()?;
     let mut bytes = Vec::with_capacity(blake3::KEY_LEN + 1);
     let n = file_end::RawStdin::new().take(blake3::KEY_LEN as u64 + 1).read_to_end(&mut bytes)?;
     if n < blake3::KEY_LEN {
@@ -1267,6 +1367,11 @@ fn escape_terminal_text(raw: &str, escape_backslash: bool) -> std::borrow::Cow<'
 
 fn filepath_to_string(filepath: &Path) -> FilepathString<'_> {
     let unicode_cow = filepath.to_string_lossy();
+    // On Windows, normalize directory backslashes to `/` matching official
+    // `b3sum`: keeps common Windows checkfiles readable and cross-platform
+    // portable, and pairs with forbidding `\` in Windows `--check` paths.
+    #[cfg(windows)]
+    let unicode_cow: std::borrow::Cow<'_, str> = if unicode_cow.contains('\\') { std::borrow::Cow::Owned(unicode_cow.replace('\\', "/")) } else { unicode_cow };
     match escape_terminal_text(&unicode_cow, true) {
         std::borrow::Cow::Borrowed(_) => FilepathString { filepath_string: unicode_cow, is_escaped: false },
         std::borrow::Cow::Owned(escaped) => FilepathString { filepath_string: std::borrow::Cow::Owned(escaped), is_escaped: true },
@@ -1368,7 +1473,10 @@ impl ParsedCheckLine {
 }
 
 fn parse_check_line(line: &str) -> err::Result<ParsedCheckLine> {
-    let line = line.trim_end_matches(['\r', '\n']);
+    // Strip at most one trailing LF and one preceding CR (handles Windows CRLF
+    // manifests cleanly without silently eating extra control characters).
+    let line = line.strip_suffix('\n').unwrap_or(line);
+    let line = line.strip_suffix('\r').unwrap_or(line);
     ensure!(!line.is_empty(), "Empty line");
     let stripped = line.strip_prefix('\\');
     let body = stripped.unwrap_or(line);
@@ -1396,6 +1504,12 @@ fn parse_check_line(line: &str) -> err::Result<ParsedCheckLine> {
         if stripped.is_some() { (unescape(file_str)?, Some("\\".to_string() + file_str)) } else { (file_str.to_string(), None) };
     ensure!(!file_path_string.is_empty(), "empty file path");
     check_for_invalid_characters(&file_path_string)?;
+    // On Windows, `b3sum` normalizes `\` to `/` on output; forbid `\` in
+    // checkfile paths (post-unescaping) so a Unix checkfile containing a
+    // literal `\` filename can never become a Windows directory separator.
+    if cfg!(windows) && file_path_string.contains('\\') {
+        bail!("Backslash in path");
+    }
 
     Ok(ParsedCheckLine { escaped_display, file_path: file_path_string.into(), expected_hash })
 }
@@ -1437,7 +1551,11 @@ fn hash_paths_32(
     }
 
     let total = threads().get();
-    let threads = file_end::cap_file_workers(file_worker_cap(args, total).min(paths.len()), 2, 4);
+    #[cfg(windows)]
+    let desired = file_end::optimal_parallel_threads(file_worker_cap(args, total), args.num_threads.is_some(), paths.len());
+    #[cfg(not(windows))]
+    let desired = file_worker_cap(args, total).min(paths.len());
+    let threads = file_end::cap_file_workers(desired, 2, 4);
     let _file_threads_guard = args.num_threads.map(|_| FileThreadsGuard::enter(threads));
     run_ordered_collector(paths.len(), threads, |i| hash_path_hash(args, &paths[i], stdin_ctx, forbidden), on_ordered);
 }
@@ -2142,7 +2260,10 @@ fn check_one_checkfile(path: &Path, args: &Args, stdin_ctx: &StdinContext, files
         role @ (InputRole::StdinDash | InputRole::StdinStreamAlias) => {
             checkfile_is_stdin = true;
             let stdin_reader = file_end::RawStdin::new();
+            #[cfg(unix)]
             let meta = file_end::validate_byte_stream_fd(0)?;
+            #[cfg(windows)]
+            let meta = file_end::validate_stdin_handle()?;
             own = (meta.kind == file_end::FileKind::Stream).then_some(meta.id);
             #[cfg(target_os = "macos")]
             let offset = if role == InputRole::StdinDash && meta.kind == file_end::FileKind::Regular {
@@ -2158,9 +2279,19 @@ fn check_one_checkfile(path: &Path, args: &Args, stdin_ctx: &StdinContext, files
             }
         }
         InputRole::Path => {
-            use std::os::fd::AsRawFd;
-            let file = file_end::open_with_ring_eviction(|| File::open(path))?;
-            let meta = file_end::validate_byte_stream_fd(file.as_raw_fd())?;
+            #[cfg(unix)]
+            let (file, meta) = {
+                use std::os::fd::AsRawFd;
+                let file = file_end::open_with_ring_eviction(|| File::open(path))?;
+                let meta = file_end::validate_byte_stream_fd(file.as_raw_fd())?;
+                (file, meta)
+            };
+            #[cfg(windows)]
+            let (file, meta) = {
+                let file = file_end::open_with_ring_eviction(|| file_end::open_win_read(path))?;
+                let meta = file_end::validate_file_handle(&file)?;
+                (file, meta)
+            };
             own = (meta.kind == file_end::FileKind::Stream).then_some(meta.id);
             checkfile_is_stdin = own.is_some() && own == stdin_ctx.stdin_stream_id();
             // On macOS, ANY named regular checkfile (including a local symlink
@@ -2275,6 +2406,7 @@ fn check_one_checkfile(path: &Path, args: &Args, stdin_ctx: &StdinContext, files
     Ok(())
 }
 
+#[cfg(unix)]
 fn explain_sigbus() {
     static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -2316,10 +2448,16 @@ fn explain_sigbus() {
     }
 }
 
+#[cfg(not(unix))]
+fn explain_sigbus() {}
+
 fn main() -> err::Result<()> {
+    #[cfg(unix)]
     // Sound: before any thread starts; a broken pipe then ends b3sum, as it
     // does other tools.
-    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
     explain_sigbus();
     blake3::initialize();
     let args = Args::parse()?;
@@ -2351,6 +2489,7 @@ fn main() -> err::Result<()> {
     }
     let mut status = if files_failed > 0 || checkfiles_failed > 0 { 1 } else { 0 };
     if status == 0 && out.wrote_any() {
+        #[cfg(unix)]
         // Sound: stdout has been flushed and no further writes to fd 1 occur
         // before `_exit`; checking `close(1)` surfaces delayed regular-file or
         // network-filesystem writeback/quota errors.
@@ -2361,11 +2500,21 @@ fn main() -> err::Result<()> {
                 status = 1;
             }
         }
+        #[cfg(windows)]
+        if let Err(err) = file_end::flush_stdout_on_exit() {
+            eprintln_safe!("{NAME}: {err}");
+            status = 1;
+        }
     }
     use std::io::Write;
     let _ = std::io::stderr().flush();
+    #[cfg(unix)]
     // Sound: ends the process; standard output and error were flushed above.
-    unsafe { libc::_exit(status) }
+    unsafe {
+        libc::_exit(status)
+    }
+    #[cfg(windows)]
+    std::process::exit(status)
 }
 
 #[cfg(test)]

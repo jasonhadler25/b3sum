@@ -16,6 +16,8 @@ path = "src/main.rs"
 
 [dependencies]
 blake3 = { version = "=0.20.0+5d7c17810c5c5d1cd4ccf6d8df2e6f29d504d822", package = "blake3-servil" }
+
+[target.'cfg(unix)'.dependencies]
 # Unix syscalls: memory-mapped reads, direct I/O, io_uring, signals, fstat.
 libc = "0.2"
 

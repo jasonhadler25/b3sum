@@ -100,12 +100,23 @@ fn parse_nonzero_usize(flag: &str, val: &OsStr) -> Result<std::num::NonZeroUsize
     s.parse::<std::num::NonZeroUsize>().map_err(|e| format!("invalid value '{s}' for '{flag}': {e}"))
 }
 
-fn split_long_eq(arg: &OsStr) -> Option<(&str, OsString)> {
+#[cfg(unix)]
+fn split_long_eq(arg: &OsStr) -> Option<(String, OsString)> {
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
     let bytes = arg.as_bytes();
     let eq = bytes.iter().position(|&b| b == b'=')?;
-    let name = std::str::from_utf8(&bytes[..eq]).ok()?;
+    let name = std::str::from_utf8(&bytes[..eq]).ok()?.to_owned();
     let val = OsString::from_vec(bytes[eq + 1..].to_vec());
+    Some((name, val))
+}
+
+#[cfg(windows)]
+fn split_long_eq(arg: &OsStr) -> Option<(String, OsString)> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    let wide: Vec<u16> = arg.encode_wide().collect();
+    let weq = wide.iter().position(|&u| u == u16::from(b'='))?;
+    let name = String::from_utf16(&wide[..weq]).ok()?;
+    let val = OsString::from_wide(&wide[weq + 1..]);
     Some((name, val))
 }
 
@@ -131,20 +142,27 @@ fn is_option_like(val: &OsStr) -> bool {
     bytes.len() > 1 && bytes[0] == b'-'
 }
 
-fn push_positional(file: &mut Vec<PathBuf>, arg: OsString) -> Result<(), String> {
+fn push_positional(file: &mut Vec<PathBuf>, arg: OsString, expand_glob: bool) -> Result<(), String> {
     if arg.is_empty() {
         return Err("a value is required for '[FILE]...' but an empty path was supplied".to_owned());
+    }
+    if expand_glob {
+        let matches = crate::win_glob::expand_single_glob(&arg);
+        if !matches.is_empty() {
+            file.extend(matches);
+            return Ok(());
+        }
     }
     file.push(PathBuf::from(arg));
     Ok(())
 }
 
 /// Shared value consumer for both `--long` options and short `-l`.
-fn take_flag_val(flag: &str, inline: Option<OsString>, it: &mut dyn Iterator<Item = OsString>) -> Result<OsString, String> {
+fn take_flag_val(flag: &str, inline: Option<OsString>, it: &mut dyn Iterator<Item = (OsString, bool)>) -> Result<OsString, String> {
     match inline {
         Some(v) => Ok(v),
         None => {
-            let v = it.next().ok_or_else(|| format!("a value is required for '{flag}' but none was supplied"))?;
+            let (v, _) = it.next().ok_or_else(|| format!("a value is required for '{flag}' but none was supplied"))?;
             if is_option_like(&v) {
                 return Err(format!("a value is required for '{flag}' but none was supplied (found '{}')", v.to_string_lossy()));
             }
@@ -153,12 +171,20 @@ fn take_flag_val(flag: &str, inline: Option<OsString>, it: &mut dyn Iterator<Ite
     }
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn parse_from<I, T>(iter: I) -> Result<ParseOutcome, String>
 where
     I: IntoIterator<Item = T>,
     T: Into<OsString>,
 {
-    let mut it = iter.into_iter().map(Into::into);
+    parse_from_with_globs(iter.into_iter().map(|a| (a.into(), false)))
+}
+
+pub(crate) fn parse_from_with_globs<I>(iter: I) -> Result<ParseOutcome, String>
+where
+    I: IntoIterator<Item = (OsString, bool)>,
+{
+    let mut it = iter.into_iter();
     let _prog = it.next();
 
     let mut file: Vec<PathBuf> = Vec::new();
@@ -177,9 +203,9 @@ where
 
     let mut after_double_dash = false;
 
-    while let Some(arg) = it.next() {
+    while let Some((arg, has_unquoted_glob)) = it.next() {
         if after_double_dash {
-            push_positional(&mut file, arg)?;
+            push_positional(&mut file, arg, has_unquoted_glob)?;
             continue;
         }
         if arg == "--" {
@@ -195,7 +221,7 @@ where
         let is_long = arg.as_encoded_bytes().starts_with(b"--");
         if is_long {
             let (name, inline_val) = if let Some((n, v)) = split_long_eq(&arg) {
-                (n.to_owned(), Some(v))
+                (n, Some(v))
             } else {
                 let s = arg.to_str().ok_or_else(|| format!("unexpected argument '{}'", arg.to_string_lossy()))?;
                 (s.to_owned(), None)
@@ -286,7 +312,7 @@ where
             continue;
         }
 
-        push_positional(&mut file, arg)?;
+        push_positional(&mut file, arg, has_unquoted_glob)?;
     }
 
     // Requirements and conflicts (plus rejecting contradictory `--raw --tag`, #465).

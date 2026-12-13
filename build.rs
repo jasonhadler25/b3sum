@@ -7,7 +7,8 @@ mod build_version;
 
 use std::env;
 
-const SUPPORTED_TARGETS: &[&str] = &["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin"];
+const SUPPORTED_TARGETS: &[&str] =
+    &["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc", "x86_64-pc-windows-gnu"];
 
 fn main() {
     let target = env::var("TARGET").unwrap_or_default();
@@ -18,8 +19,12 @@ fn main() {
             SUPPORTED_TARGETS.join(", ")
         );
     }
+
     #[cfg(not(unix))]
-    panic!("building b3sum requires a Unix host; for other hosts, use official BLAKE3 b3sum");
+    {
+        let pkg_ver = env::var("CARGO_PKG_VERSION").unwrap();
+        println!("cargo::rustc-env=B3SUM_BUILD_VERSION={pkg_ver}");
+    }
 
     #[cfg(unix)]
     {

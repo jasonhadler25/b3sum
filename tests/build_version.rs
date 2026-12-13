@@ -2,6 +2,8 @@
 //! checkouts, linked worktrees, zero `.git/objects` pollution on dirty trees,
 //! release commits, and `.cargo_vcs_info.json` validation.
 
+#![cfg(unix)]
+
 #[path = "../build_version.rs"]
 mod build_version;
 #[path = "../src/test_temp.rs"]

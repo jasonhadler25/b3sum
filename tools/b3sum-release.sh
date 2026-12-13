@@ -28,6 +28,20 @@
 # - The toolchain file's compiler and C library, and Clang as the linker's
 #   driver (GCC's passes the linker other flags on AArch64).
 set -eu
+req_target=""
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--target)
+		[ $# -ge 2 ] || { echo "b3sum-release: --target requires an argument" >&2; exit 2; }
+		req_target=$2
+		shift 2
+		;;
+	*)
+		echo "b3sum-release: unknown option $1" >&2
+		exit 2
+		;;
+	esac
+done
 cd "$(git rev-parse --show-toplevel)"
 root=$PWD
 commit=$(git rev-parse HEAD)
@@ -67,15 +81,21 @@ git -C "$build/source" checkout --quiet --detach "$commit"
 # Query host target, rustc version, sysroot, and toolchain pin strictly inside
 # the fresh clone (`$build/source`) so caller-only `rust-toolchain.toml` or
 # dirty caller-tree edits cannot diverge from the compiler Cargo invokes.
-target=$(cd "$build/source" && rustc -vV | sed -n 's/^host: //p')
+host=$(cd "$build/source" && rustc -vV | sed -n 's/^host: //p')
+target=${req_target:-$host}
 sysroot=$(cd "$build/source" && rustc --print sysroot)
-if [ "$is_release" = 1 ]; then
-	name="b3sum-v$version-$target"
-else
-	name="b3sum-$commit-$target"
+ext=""
+if [ "$target" = "x86_64-pc-windows-gnu" ]; then
+	ext=".exe"
 fi
+if [ "$is_release" = 1 ]; then
+	name="b3sum-v$version-$target$ext"
+else
+	name="b3sum-$commit-$target$ext"
+fi
+export SOURCE_DATE_EPOCH=0
 us=$(printf '\037')
-encoded_flags="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo${us}--remap-path-prefix=$sysroot=/rust"
+encoded_flags="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo${us}--remap-path-prefix=$sysroot=/rust${us}--remap-path-prefix=$build/source=/src"
 case "$target" in
 *-linux-gnu)
 	export CC="${CC:-clang}"
@@ -89,6 +109,15 @@ libc6-dev $(dpkg-query -W -f='${Version}' libc6-dev)"
 	fi
 	encoded_flags="${encoded_flags}${us}-C${us}target-feature=+crt-static${us}-C${us}linker=$CC"
 	;;
+x86_64-pc-windows-gnu)
+	rustc_ver=$(cd "$build/source" && rustc -V | cut -d' ' -f2)
+	want_rustc=$(sed -n 's/^rustc //p' "$build/source/tools/b3sum-release.toolchain")
+	if [ "$rustc_ver" != "$want_rustc" ]; then
+		printf 'b3sum-release: this machine has rustc %s, expected %s\n' "$rustc_ver" "$want_rustc" >&2
+		exit 1
+	fi
+	encoded_flags="${encoded_flags}${us}-C${us}linker=x86_64-w64-mingw32-gcc${us}-C${us}link-arg=-Wl,--no-insert-timestamp${us}-C${us}link-arg=-static-libgcc"
+	;;
 esac
 
 # Run Cargo from inside the fresh clone so an untracked `.cargo/config.toml` in
@@ -101,37 +130,58 @@ esac
 stage="$build/stage"
 mkdir -m 700 "$stage"
 staged_bin="$stage/$name"
-cp "$build/target/$target/release/b3sum" "$staged_bin"
+cp "$build/target/$target/release/b3sum$ext" "$staged_bin"
 
-# Verify exact `--version` stdout (byte-for-byte including trailing LF) and exit
-# status, and for a release commit run release_artifacts.py from the clone.
-printf '%s\n' "$expected_version" > "$stage/version.want"
-"$staged_bin" --version > "$stage/version.out"
-if ! cmp -s "$stage/version.out" "$stage/version.want"; then
-	printf 'b3sum-release: expected --version %s, got:\n' "$expected_version" >&2
-	cat "$stage/version.out" >&2
-	exit 1
-fi
-if [ -n "$version" ]; then
-	python3 "$build/source/tools/release_artifacts.py" "v$version" "$staged_bin" --commit "$commit"
-fi
-# The binary checks itself against BLAKE3's published digest of nothing,
-# verifying both exit status (under `set -e`) and exact stdout bytes
-# including trailing LF, then both .sha256 and .b3 are written independently
-# of the binary under check (tools/blake3_ref.py from the clone) and
-# cross-checked against it.
-printf '%s\n' "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262" > "$stage/empty.want"
-printf '' | "$staged_bin" --no-names > "$stage/empty.out"
-cmp -s "$stage/empty.out" "$stage/empty.want"
-(cd "$stage" && { sha256sum "$name" 2>/dev/null || shasum -a 256 "$name"; } > "$name.sha256")
-(cd "$stage" && python3 "$build/source/tools/blake3_ref.py" "$name" > "$name.b3")
-(cd "$stage" && "$staged_bin" "$name" > "$stage/self.out")
-cmp -s "$stage/self.out" "$stage/$name.b3"
-# Verify the Linux release binary is statically linked (no ELF PT_INTERP).
-if command -v readelf >/dev/null 2>&1; then
-	if readelf -l "$staged_bin" | grep -q 'INTERP'; then
-		echo "b3sum-release: $staged_bin has a dynamic ELF interpreter (not static)" >&2
+if [ "$target" = "x86_64-pc-windows-gnu" ]; then
+	# Cross-compiled Windows PE executable: verify embedded build-version stamp,
+	# zero non-OS DLL imports, and release_artifacts.py checks (native runtime
+	# verification runs on Windows 11).
+	if command -v x86_64-w64-mingw32-objdump >/dev/null 2>&1; then
+		dlls=$(x86_64-w64-mingw32-objdump -p "$staged_bin" | sed -n 's/^[[:space:]]*DLL Name:[[:space:]]*//p')
+		echo "PE imports ($name):"
+		printf '%s\n' "$dlls"
+		bad=$(printf '%s\n' "$dlls" | grep -iEv '^(kernel32|ntdll|msvcrt|ucrtbase|bcrypt|bcryptprimitives|advapi32|userenv|ws2_32|dbghelp|api-ms-win-.*)\.dll$' || true)
+		if [ -n "$bad" ]; then
+			echo "b3sum-release: unexpected non-OS DLL import(s) in $name: $bad" >&2
+			exit 1
+		fi
+	fi
+	if [ -n "$version" ]; then
+		python3 "$build/source/tools/release_artifacts.py" "v$version" "$staged_bin" --commit "$commit"
+	fi
+	(cd "$stage" && { sha256sum "$name" 2>/dev/null || shasum -a 256 "$name"; } > "$name.sha256")
+	(cd "$stage" && python3 "$build/source/tools/blake3_ref.py" "$name" > "$name.b3")
+else
+	# Verify exact `--version` stdout (byte-for-byte including trailing LF) and exit
+	# status, and for a release commit run release_artifacts.py from the clone.
+	printf '%s\n' "$expected_version" > "$stage/version.want"
+	"$staged_bin" --version > "$stage/version.out"
+	if ! cmp -s "$stage/version.out" "$stage/version.want"; then
+		printf 'b3sum-release: expected --version %s, got:\n' "$expected_version" >&2
+		cat "$stage/version.out" >&2
 		exit 1
+	fi
+	if [ -n "$version" ]; then
+		python3 "$build/source/tools/release_artifacts.py" "v$version" "$staged_bin" --commit "$commit"
+	fi
+	# The binary checks itself against BLAKE3's published digest of nothing,
+	# verifying both exit status (under `set -e`) and exact stdout bytes
+	# including trailing LF, then both .sha256 and .b3 are written independently
+	# of the binary under check (tools/blake3_ref.py from the clone) and
+	# cross-checked against it.
+	printf '%s\n' "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262" > "$stage/empty.want"
+	printf '' | "$staged_bin" --no-names > "$stage/empty.out"
+	cmp -s "$stage/empty.out" "$stage/empty.want"
+	(cd "$stage" && { sha256sum "$name" 2>/dev/null || shasum -a 256 "$name"; } > "$name.sha256")
+	(cd "$stage" && python3 "$build/source/tools/blake3_ref.py" "$name" > "$name.b3")
+	(cd "$stage" && "$staged_bin" "$name" > "$stage/self.out")
+	cmp -s "$stage/self.out" "$stage/$name.b3"
+	# Verify the Linux release binary is statically linked (no ELF PT_INTERP).
+	if command -v readelf >/dev/null 2>&1; then
+		if readelf -l "$staged_bin" | grep -q 'INTERP'; then
+			echo "b3sum-release: $staged_bin has a dynamic ELF interpreter (not static)" >&2
+			exit 1
+		fi
 	fi
 fi
 

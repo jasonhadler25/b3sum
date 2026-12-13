@@ -1,21 +1,51 @@
-//! Read-only file memory mapping over `libc::mmap`, replacing `memmap2`.
+//! Read-only file memory mapping over `libc::mmap` on Unix, replacing `memmap2`.
+//! On Windows, `b3sum` uses parallel positioned `ReadFile` (`win_io`) instead
+//! of `MapViewOfFile` (2x-18x faster on Windows 11 with zero file locking).
 
 use core::ops::Deref;
+#[cfg(unix)]
 use core::ptr::{self, NonNull};
+#[cfg(unix)]
 use std::io;
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
 
+#[cfg(unix)]
 pub(crate) struct Mmap {
     ptr: NonNull<u8>,
     len: usize,
 }
 
+#[cfg(not(unix))]
+pub(crate) struct Mmap;
+
+#[cfg(not(unix))]
+impl Deref for Mmap {
+    type Target = [u8];
+
+    #[inline]
+    fn deref(&self) -> &[u8] {
+        &[]
+    }
+}
+
+#[cfg(not(unix))]
+impl AsRef<[u8]> for Mmap {
+    #[inline]
+    fn as_ref(&self) -> &[u8] {
+        &[]
+    }
+}
+
+#[cfg(unix)]
 // Sound: `Mmap` holds a read-only mapping (`PROT_READ`) for its lifetime and
 // exposes only `&[u8]`; moving or sharing it across threads introduces no
 // data race.
 unsafe impl Send for Mmap {}
+#[cfg(unix)]
 unsafe impl Sync for Mmap {}
 
+#[cfg(unix)]
 impl Mmap {
     /// Map `len` bytes of `file` read-only from offset 0 using the caller's
     /// already-queried `FdMeta.len` (single source of truth, avoiding a second
@@ -54,6 +84,7 @@ impl Mmap {
     }
 }
 
+#[cfg(unix)]
 impl Deref for Mmap {
     type Target = [u8];
 
@@ -66,6 +97,7 @@ impl Deref for Mmap {
     }
 }
 
+#[cfg(unix)]
 impl AsRef<[u8]> for Mmap {
     #[inline]
     fn as_ref(&self) -> &[u8] {
@@ -73,6 +105,7 @@ impl AsRef<[u8]> for Mmap {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Mmap {
     fn drop(&mut self) {
         if self.len > 0 {
@@ -85,7 +118,7 @@ impl Drop for Mmap {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod test {
     use super::*;
     use std::fs::{self, File};

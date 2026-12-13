@@ -4,37 +4,42 @@ A command-line tool that prints [BLAKE3](https://blake3.io) hashes of files or
 standard input, like `sha256sum` or `md5sum`. This is `blake3-servil`'s
 `b3sum` (built on [blake3-servil](https://github.com/servil-software-factory/BLAKE3)).
 
-<img src="docs/images/b3sum-epyc-1000-files.svg" alt="Hashing a tree of 1000 files on an AMD EPYC 9255: b3sum at commit 2ab7cca (on blake3-servil 0.16.0) on every core and on one thread, beside sha1sum, sha256sum and md5sum, in GB/s (2026-12-07)" width="720">
+<img src="docs/images/b3sum-epyc-1000-files.svg" alt="Hashing a tree of 1000 files on an AMD EPYC 9255: b3sums (on blake3-servil 0.20.0) on every core and on one thread, beside sha1sum, sha256sum and md5sum, in GB/s (2026-12-13)" width="720">
 
 # Installation
 
-## Prebuilt Linux binaries
+## Prebuilt Linux and Windows binaries
 
-Download `b3sum-VERSION-x86_64-unknown-linux-gnu` or
-`b3sum-VERSION-aarch64-unknown-linux-gnu` and its `.sha256` and `.b3` digest
+Download `b3sum-VERSION-x86_64-unknown-linux-gnu`,
+`b3sum-VERSION-aarch64-unknown-linux-gnu`, or
+`b3sum-VERSION-x86_64-pc-windows-gnu.exe` and its `.sha256` and `.b3` digest
 files from the
 [releases page](https://github.com/servil-software-factory/b3sum/releases)
 (earlier releases `0.9.0`–`0.11.0` were published from the `BLAKE3` monorepo;
 `0.12.0` onward are tagged here with `git-bolt` digest-bound tags
 `vX.Y.Z+blake3-<64-hex>`).
-These binaries are statically linked, so they start faster when invoked many
-times (for example, once per file). Check the digest, make the binary executable,
-and move it to a directory on your `PATH` as `b3sum`:
+The Linux binaries are statically linked, and the Windows `.exe` imports only
+built-in Windows OS DLLs (zero external runtime DLLs) and uses a parallel
+positioned Win32 `ReadFile` (`OVERLAPPED`) engine with zero file-mapping locks.
+Check the digest, make the binary executable on Linux, and move it to a
+directory on your `PATH` as `b3sum` (or `b3sum.exe` on Windows):
 
 ```bash
 sha256sum -c b3sum-VERSION-TARGET.sha256
 chmod +x b3sum-VERSION-TARGET
 ```
 
-## Verify a Linux binary by rebuilding it
+## Verify a Linux or Windows binary by rebuilding it
 
-The Linux release binaries are reproducible (for releases after 0.9.0). From a
-checkout of a release tag, rebuild into `dist/` in Docker or Podman, then
-compare your rebuilt binary directly against the downloaded release binary
-(exit status `0` means byte-for-byte identical):
+The Linux and Windows release binaries are reproducible. From a checkout of a
+release tag, rebuild into `dist/` in Docker or Podman (pass
+`--target x86_64-pc-windows-gnu` for the Windows `.exe`), then compare your
+rebuilt binary directly against the downloaded release binary (exit status `0`
+means byte-for-byte identical):
 
 ```sh
 docker run --rm -v "$PWD":/src -w /src "$(sed -n 's/^image //p' tools/b3sum-release.toolchain)" sh tools/b3sum-release-container.sh
+docker run --rm -v "$PWD":/src -w /src "$(sed -n 's/^image //p' tools/b3sum-release.toolchain)" sh tools/b3sum-release-container.sh --target x86_64-pc-windows-gnu
 cmp /path/to/downloaded/b3sum-VERSION-TARGET dist/b3sum-VERSION-TARGET
 ```
 
@@ -49,7 +54,8 @@ With [Rust and Cargo](https://doc.rust-lang.org/cargo/getting-started/installati
   RUSTFLAGS="-C target-feature=+crt-static" cargo install --locked b3sums --target x86_64-unknown-linux-gnu
   ```
 
-- On macOS:
+- On macOS or Windows (x86-64 MSVC or GNU, zero C compiler and zero third-party
+  runtime dependencies on Windows):
 
   ```bash
   cargo install --locked b3sums

@@ -9,6 +9,20 @@
 # The binary and its digests are then in dist/: the same bytes as the
 # release's, or the release's was not built from this source.
 set -eu
+req_target=""
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--target)
+		[ $# -ge 2 ] || { echo "b3sum-release-container: --target requires an argument" >&2; exit 2; }
+		req_target=$2
+		shift 2
+		;;
+	*)
+		echo "b3sum-release-container: unknown option $1" >&2
+		exit 2
+		;;
+	esac
+done
 want() { sed -n "s/^$1 //p" tools/b3sum-release.toolchain; }
 export DEBIAN_FRONTEND=noninteractive
 apt="apt-get -q -o Acquire::Retries=6 -o Acquire::http::Timeout=60 -o Acquire::https::Timeout=60"
@@ -34,8 +48,12 @@ libc=$(want libc6-dev)
 retry_apt $apt -o APT::Update::Error-Mode=any update
 retry_apt $apt install -y --no-install-recommends ca-certificates
 retry_apt $apt -o APT::Update::Error-Mode=any update --snapshot "$snapshot"
+extra_pkgs=""
+if [ "$req_target" = "x86_64-pc-windows-gnu" ]; then
+	extra_pkgs="gcc-mingw-w64-x86-64-win32"
+fi
 retry_apt $apt install -y --no-install-recommends --allow-downgrades --snapshot "$snapshot" \
-	git curl clang binutils file python3 \
+	git curl clang binutils file python3 $extra_pkgs \
 	"libc6-dev=$libc" "libc-dev-bin=$libc" "libc6=$libc" "libc-bin=$libc"
 case "$(uname -m)" in
 	x86_64)  rustup_arch=x86_64-unknown-linux-gnu;  rustup_sha=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55 ;;
@@ -49,4 +67,9 @@ chmod +x /tmp/rustup-init
 rm /tmp/rustup-init
 . "$HOME/.cargo/env"
 git config --global --add safe.directory '*'
-sh tools/b3sum-release.sh
+if [ -n "$req_target" ]; then
+	rustup target add "$req_target"
+	sh tools/b3sum-release.sh --target "$req_target"
+else
+	sh tools/b3sum-release.sh
+fi

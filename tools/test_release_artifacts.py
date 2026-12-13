@@ -587,6 +587,7 @@ class Published(Repository):
         self.assertTrue(any("installer.sh: an artifact of a kind this check does not know" in line for line in lines), lines)
 
 
+@patch.object(ra, "B3SUM_TARGETS", ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"))
 @patch.object(ra, "CRATE_DIRS", ("", "sub"))
 class Rebuilt(Gathered):
     """A b3sum program against a second build of the same commit."""
@@ -970,7 +971,7 @@ class Image(unittest.TestCase):
             other += [f"{name}: {line.strip()}" for line in runs if reads not in line]
         self.assertEqual(named, ["tools/b3sum-release.toolchain"])
         self.assertEqual(other, [])
-        self.assertEqual(commands, 4, "README.md, the container script header, ci.yml, release-artifacts.yml")
+        self.assertEqual(commands, 5, "README.md (Linux + Windows), the container script header, ci.yml, release-artifacts.yml")
 
 
 class StandaloneB3sum(unittest.TestCase):
@@ -1039,21 +1040,23 @@ class StandaloneB3sum(unittest.TestCase):
     def test_defaults_published_and_named_builders_for_standalone_b3sum(self):
         self.assertEqual(ra.REPO, "servil-software-factory/b3sum")
         self.assertEqual(ra.CRATE_DIRS, ("",))
-        self.assertEqual(ra.B3SUM_TARGETS, ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"))
+        self.assertEqual(ra.B3SUM_TARGETS, ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-pc-windows-gnu.exe"))
         # Must read [package].name ("b3sums"), never [[bin]].name ("b3sum").
         self.assertEqual(self.release.crate(""), "b3sums")
 
         x64 = f"b3sum-{self.tag}-x86_64-unknown-linux-gnu"
         arm = f"b3sum-{self.tag}-aarch64-unknown-linux-gnu"
+        win = f"b3sum-{self.tag}-x86_64-pc-windows-gnu.exe"
         crate = f"b3sums-{self.version}.crate"
-        self.assertEqual(ra.expected(self.release), [x64, arm, crate])
+        self.assertEqual(ra.expected(self.release), [x64, arm, win, crate])
         self.assertEqual(
             ra.expected_program_digests(self.release),
-            [x64 + ".sha256", x64 + ".b3", arm + ".sha256", arm + ".b3"],
+            [x64 + ".sha256", x64 + ".b3", arm + ".sha256", arm + ".b3", win + ".sha256", win + ".b3"],
         )
 
         x64_bytes = self._program_bytes("x86_64-unknown-linux-gnu")
         arm_bytes = self._program_bytes("aarch64-unknown-linux-gnu")
+        win_bytes = self._program_bytes("x86_64-pc-windows-gnu.exe")
         crate_bytes = self._crate_bytes()
 
         def sidecars(name, data):
@@ -1067,6 +1070,8 @@ class StandaloneB3sum(unittest.TestCase):
             **sidecars(x64, x64_bytes),
             arm: arm_bytes,
             **sidecars(arm, arm_bytes),
+            win: win_bytes,
+            **sidecars(win, win_bytes),
         }
         quoted = self.version.replace("+", "%2B")
         crate_url = f"https://static.crates.io/crates/b3sums/b3sums-{quoted}.crate"
@@ -1084,11 +1089,16 @@ class StandaloneB3sum(unittest.TestCase):
                 raise not_found(url)
             return served[url]
 
-        builders = ["b3sum-X64=x86_64-unknown-linux-gnu", "b3sum-ARM64=aarch64-unknown-linux-gnu"]
+        builders = [
+            "b3sum-X64=x86_64-unknown-linux-gnu",
+            "b3sum-ARM64=aarch64-unknown-linux-gnu",
+            "b3sum-WIN64=x86_64-pc-windows-gnu.exe",
+        ]
         with tempfile.TemporaryDirectory() as rebuilt:
             for folder, prog_name, prog_bytes in (
                 ("b3sum-X64", x64, x64_bytes),
                 ("b3sum-ARM64", arm, arm_bytes),
+                ("b3sum-WIN64", win, win_bytes),
             ):
                 bdir = os.path.join(rebuilt, folder)
                 os.mkdir(bdir)
@@ -1100,8 +1110,8 @@ class StandaloneB3sum(unittest.TestCase):
             with patch.object(ra, "fetch", fake_fetch):
                 bad = ra.check(ra.published(self.release), self.release, out=out, rebuilt=rebuilt, builders=builders)
             self.assertEqual(bad, 0, out.getvalue())
-            # Exact fetch count: 1 crates.io tarball + 1 GitHub API call + 6 GitHub assets.
-            self.assertEqual(len(fetched), 8, fetched)
+            # Exact fetch count: 1 crates.io tarball + 1 GitHub API call + 9 GitHub assets (3 targets x 3 files).
+            self.assertEqual(len(fetched), 11, fetched)
             self.assertEqual(fetched[0], crate_url)
             self.assertEqual(fetched[1], api_url)
 

@@ -102,7 +102,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # The crate a release publishes, by its folder here (the root `b3sums` crate).
 CRATE_DIRS = ("",)
 # The machines a release has a b3sum program for (README.md, "Installation").
-B3SUM_TARGETS = ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu")
+B3SUM_TARGETS = ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-pc-windows-gnu.exe")
 # A release version or development-line version stamp.
 STAMP = re.compile(rb"\d+\.\d+\.\d+\+(?:[0-9a-f]{40}|dev)")
 # Cargo's own files in a.crate: not the commit's.
@@ -650,7 +650,7 @@ def problems(name, data, release):
     # b3sum as tools/b3sum-release.sh names it, for some machine: a file of
     # another name beside it (b3sum-...-x86_64-unknown-linux-gnu.b3) is
     # not taken for the program.
-    if re.fullmatch(re.escape(f"b3sum-v{release.version}-") + r"[A-Za-z0-9_-]+", name):
+    if re.fullmatch(re.escape(f"b3sum-v{release.version}-") + r"[A-Za-z0-9_-]+(?:\.exe)?", name):
         return program_problems(data, release)
     return ["an artifact of a kind this check does not know (a b3sum program, a .crate)"]
 

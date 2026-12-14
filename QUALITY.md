@@ -11,9 +11,9 @@
    - Enforces `cargo fmt --all -- --check`, `cargo clippy --locked --bins -- -D warnings`, `cargo nextest run --locked --release`, clean-`$HOME` real-user CLI smoke tests (`tools/smoke_user_env.py`), and `cargo package --locked`.
 2. **Planted-fault protection suite (`tools/b3sum_controls.py`):**
    - Stages an isolated temporary copy outside the working tree, applies 20 targeted semantic faults one by one, and proves the exact named regression test fails without each protection (`20/20`).
-3. **Unsafe & hygiene discipline (`tools/unsafe_reasons.py`, `tools/counts.py`):**
-   - Every shipped `unsafe` block and `unsafe impl` carries a proximal `Sound:` invariant comment (`undocumented_unsafe == 0`).
-   - Enforces `truncation_allows == 0`, `silent_narrowings == 0`, `debug_asserts == 0`, and non-rising `vet_exemptions`.
+3. **Unsafe & compiler lint discipline (`Cargo.toml`, `tools/unsafe_reasons.py`):**
+   - `Cargo.toml` forbids `clippy::cast_possible_truncation`, `clippy::print_stdout`, and `clippy::print_stderr` and denies `unsafe_op_in_unsafe_fn`, `unused_must_use`, and `unreachable_patterns`.
+   - Every shipped `unsafe` block and `unsafe impl` carries a proximal `Sound:` invariant comment verified by `tools/unsafe_reasons.py` (`0` undocumented blocks).
 4. **Supply-chain policy (`tools/dependency_policy.py`):**
    - Hash-verified `cargo-deny` (advisories, bans, licenses, sources) + `cargo-vet` (`agent-safe-to-deploy`) + planted-fault controls.
    - Zero third-party runtime dependencies on Windows; single `libc` dependency on Unix; zero `clap`/`anyhow`/`memmap2`/`tempfile`/`wild` bloat.

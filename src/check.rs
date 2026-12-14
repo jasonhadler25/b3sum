@@ -275,7 +275,6 @@ fn is_stdin_role(role: InputRole) -> bool {
 /// Collect up to `max_entries` check entries whose total retained path/display
 /// bytes stay strictly within `max_batch_bytes`. Returns `Ok(true)` when EOF
 /// was reached AND `pending` is empty.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn collect_check_batch(
     reader: &mut impl BufRead,
     raw_line: &mut Vec<u8>,

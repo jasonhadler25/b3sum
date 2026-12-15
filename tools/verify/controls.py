@@ -284,16 +284,65 @@ CONTROLS: tuple[tuple[str, str, str, str, str, str], ...] = (
     ),
 )
 
+CONTROLS += (
+    ('packet_pause_on_exact_minimum', 'src/main.rs',
+     'if filled > 0 && buffer.len() >= min_read && buffer.len() - filled < min_read {',
+     'if filled > 0 && buffer.len() >= min_read && buffer.len() - filled <= min_read {', 'Packet', 'release'),
+    ('packet_zero_not_eof', 'src/main.rs',
+     'Ok(0) => return Ok((filled, true)),', 'Ok(0) => return Ok((filled, false)),', 'Packet', 'dev'),
+    ('packet_write_over_prefix', 'src/main.rs',
+     'match reader.read(&mut buffer[filled..]) {', 'match reader.read(&mut buffer[..]) {', 'Packet', 'dev'),
+    ('packet_retry_wrong_error', 'src/main.rs',
+     'Err(e) if e.kind() == io::ErrorKind::Interrupted => {}',
+     'Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}', 'Packet', 'release'),
+    ('positioned_moves_cursor', 'src/file_end.rs',
+     'Ok(eof) => Ok((eof, false)),', 'Ok(eof) => Ok((eof, true)),', 'Capped', 'dev'),
+    ('fallback_with_prefix', 'src/file_end.rs',
+     'e.raw_os_error() == Some(libc::ESPIPE) && buf.is_empty()',
+     'e.raw_os_error() == Some(libc::ESPIPE) && !buf.is_empty()', 'Capped', 'release'),
+    ('cap_invert_eof', 'src/file_end.rs',
+     'finish_capped(mode, file, buf, reached_eof, sequential)',
+     'finish_capped(mode, file, buf, !reached_eof, sequential)', 'Capped', 'dev'),
+    ('promoted_drop_prefix', 'src/file_end.rs',
+     'crate::update(&mut hasher, prefix);', 'crate::update(&mut hasher, &[]);', 'Promote', 'dev'),
+    ('promoted_restart_at_zero', 'src/file_end.rs',
+     'let mut reader = PreadReader::new(file.as_fd(), prefix.len() as u64);',
+     'let mut reader = PreadReader::new(file.as_fd(), 0);', 'Promote', 'release'),
+    ('promoted_omit_prefix_count', 'src/file_end.rs',
+     'bytes_hashed: prefix.len() as u64 + extra, cursor_moved: sequential',
+     'bytes_hashed: extra, cursor_moved: sequential', 'Promote', 'release'),
+)
+
+LINUX_CONTROLS = (
+    ('nowait_zero_as_eof', 'src/file_end.rs',
+     'if rc == 0 && flags == 0 {', 'if rc == 0 {', 'LinuxRead', 'release'),
+    ('blocking_error_as_miss', 'src/file_end.rs',
+     'if flags != 0 {\n                return Ok(CacheRead::NeedMore(at));',
+     'if flags == 0 {\n                return Ok(CacheRead::NeedMore(at));', 'LinuxRead', 'dev'),
+    ('cache_lose_previous_count', 'src/file_end.rs',
+     'at += rc as usize;', 'at = rc as usize;', 'LinuxRead', 'release'),
+    ('sequential_forget_cursor', 'src/file_end.rs',
+     'finish_capped(mode, file, &buf, reached_eof, true)',
+     'finish_capped(mode, file, &buf, reached_eof, false)', 'LinuxEof', 'dev'),
+)
+
+
+def cases_for(target: str):
+    return CONTROLS + (LINUX_CONTROLS if check.linux(target) else ())
+
 
 # As in BLAKE3 tools/verify/api/control_result.py, require a positive
 # proof diagnostic, not just a process that exited unsuccessfully.
 _LOCATION = re.compile(r'^(.+\.lean):\d+:\d+: error(?:\([^)]*\))?: (.*)$')
+_UNLOCATED = re.compile(r'(?:^|:)\s*error(?:\([^)]*\))?:', re.I)
+_SECONDARY = {'This simp argument is unused:', 'unused termination hints, function is not recursive'}
 _PROOF_ERRORS = ('unsolved goals', 'Tactic `', 'Type mismatch', 'Application type mismatch',
-                 'omega could not', '`simp` made no progress')
-_INVALID = ('timeout', 'timed out', 'maximum number of heartbeats', 'maximum recursion depth',
+                 'Not a definitional equality: the left-hand side', 'omega could not', '`simp` made no progress')
+_INVALID = ('timeout', 'timed out', 'maximum number of steps', 'maximum number of heartbeats',
+            'maximum recursion depth', 'deep recursion', 'excessive memory consumption',
             'out of memory', 'stack overflow', 'unknown identifier', 'unknown constant',
             'unknown module', 'object file', 'failed to import', 'failed to synthesize',
-            'internal error', 'segmentation fault', 'panicked', 'interrupted')
+            'internal error', 'segmentation fault', 'panicked')
 
 
 def proof_error(failure: check.LeanFailure, module: str) -> str | None:
@@ -303,14 +352,52 @@ def proof_error(failure: check.LeanFailure, module: str) -> str | None:
     for line in failure.output.splitlines():
         loc = _LOCATION.match(line)
         message = loc[2] if loc else line
-        if any(word in message.lower() for word in _INVALID):
+        # ErrorKind.Interrupted in a goal is not an interrupted proof process.
+        diagnostic = message.replace('ErrorKind.Interrupted', '')
+        if any(word in diagnostic.lower() for word in (*_INVALID, 'interrupted')):
             return None
-        if loc:
-            if not ('/' + loc[1]).endswith('/' + module + '.lean'):
+        if not loc:
+            if _UNLOCATED.search(line):
                 return None
-            if not found and message.startswith(_PROOF_ERRORS):
-                found = line
+            continue
+        if not ('/' + loc[1]).endswith('/' + module + '.lean'):
+            return None
+        if message in _SECONDARY:
+            continue
+        if not message.startswith(_PROOF_ERRORS):
+            return None
+        found = found or line
     return found
+
+
+# Pinned Lean pretty printer. A failure in the right module still has
+# to show the intended disagreement, not just a broken helper or lint.
+INPUT_GOALS = {
+    'packet_pause_on_exact_minimum': ('n ≤ minimum', '(k, false)'),
+    'packet_zero_not_eof': ('(k, false)', '(k, true)'),
+    'packet_write_over_prefix': ('SliceIndexRangeFullSlice', 'index_mut_back'),
+    'packet_retry_wrong_error': ('FileCalls.kind e = core.io.error.ErrorKind.Interrupted', 'ControlFlow.cont'),
+    'positioned_moves_cursor': ('(eof, true)', '(eof, false)'),
+    'fallback_with_prefix': ('Err e, f, endBuf', 'CapReadKind.Sequential'),
+    'cap_invert_eof': ('finish_capped mode f', '¬eof'),
+    'promoted_drop_prefix': ('Std.Array.empty U8', 'update first'),
+    'promoted_restart_at_zero': ('PreadReader.Insts', 'offset := 0#u64'),
+    'promoted_omit_prefix_count': ('bytes_hashed := n', 'bytes_hashed := total'),
+    'nowait_zero_as_eof': ('CacheRead.Eof i', 'ControlFlow.cont (i, t, 0#i32)'),
+    'blocking_error_as_miss': ('CacheRead.NeedMore i', 'Err FileCalls.last'),
+    'cache_lose_previous_count': ('(0#usize, t, 0#i32)', '(i, t, 0#i32)'),
+    'sequential_forget_cursor': ('eof false', 'eof true'),
+}
+
+
+def require_input_goal(name: str, diagnostic: str, output: str) -> None:
+    detail = output.split(diagnostic, 1)[1]
+    first = re.split(r'(?m)^.+\.lean:\d+:\d+: error', detail, maxsplit=1)[0]
+    context, _, goal = first.partition('⊢')
+    normalized = ' '.join(goal.split())
+    assert all(term in normalized for term in INPUT_GOALS[name]), (name, normalized)
+    if name == 'packet_retry_wrong_error':
+        assert 'ErrorKind.WouldBlock' in context, name
 
 
 def copy_crate(dst: Path) -> None:
@@ -343,8 +430,11 @@ def run_control(ctrl, target: str, work_root: Path, env: dict, aeb: Path, leanbi
         check.verify_profile(prof, target, cout, csrc, env, aeb, leanbin, stop_after=expected_mod)
     except check.LeanFailure as failure:
         evidence = proof_error(failure, expected_mod)
-        if not evidence:
+        obj = cout / prof / 'obj'
+        if not evidence or not (obj / 'B3sum/Funs.olean').is_file() or (obj / (expected_mod + '.olean')).exists():
             raise AssertionError(f'{name}: expected a proof error in {expected_mod}; see {cout / prof}') from failure
+        if name in INPUT_GOALS:
+            require_input_goal(name, evidence, failure.output)
     else:
         raise AssertionError(f'{name}: survived in {expected_mod}')
 
@@ -363,11 +453,12 @@ def check_baseline(path: Path, target: str) -> str:
     info = json.loads((path / 'summary.json').read_bytes())
     assert info['target'] == target and info['spec_sha256'] == check.SPEC_SHA256
     assert info['input_sha256'] == check.input_digest(), 'baseline out of date; rerun check.py'
-    assert info['profile_delta'] == check.check_profile_delta(path / 'dev', path / 'release')
+    assert info['profile_delta'] == check.check_profile_delta(path / 'dev', path / 'release', target)
     for prof in ('dev', 'release'):
         data = info['profiles'][prof]
         assert data['target'] == target and data['profile'] == prof
-        assert tuple(data['certificate']['claims']) == check.CLAIMS
+        assert tuple(data['certificate']['claims']) == check.claims_for(target)
+        assert set(data['certificate']['definitions']) == set(check.defs_for(target))
         assert data['funs_sha256'] == check.sha256((path / prof / 'gen/B3sum/Funs.lean').read_bytes()).hexdigest()
     return info['input_sha256']
 
@@ -375,10 +466,11 @@ def check_baseline(path: Path, target: str) -> str:
 def run_cases(work_root: Path, target: str, env: dict, aeb: Path, leanbin: Path,
               baseline: Path, jobs: int, discard: bool) -> list[dict]:
     results = []
-    queue = iter(CONTROLS)
+    cases = cases_for(target)
+    queue = iter(cases)
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         pending = {}
-        while len(results) < len(CONTROLS):
+        while len(results) < len(cases):
             while len(pending) < jobs and (case := next(queue, None)) is not None:
                 f = pool.submit(run_control, case, target, work_root, env, aeb, leanbin, baseline)
                 pending[f] = case[0]
@@ -389,10 +481,14 @@ def run_cases(work_root: Path, target: str, env: dict, aeb: Path, leanbin: Path,
                 assert result['name'] == name
                 results.append(result)
                 if discard:
-                    # Remove only this successful job's own fresh directory.
+                    # Preserve the actual rejection log, even when a new
+                    # workspace is discarded before the next job starts.
+                    src = work_root / name / 'out' / result['profile'] / (result['rejected_in'] + '.log')
+                    with (work_root / (name + '.log')).open('xb') as dst:
+                        dst.write(src.read_bytes())
                     shutil.rmtree(work_root / name)
-    results.sort(key=lambda r: [c[0] for c in CONTROLS].index(r['name']))
-    assert [r['name'] for r in results] == [c[0] for c in CONTROLS]
+    results.sort(key=lambda r: [c[0] for c in cases].index(r['name']))
+    assert [r['name'] for r in results] == [c[0] for c in cases]
     return results
 
 
@@ -431,7 +527,7 @@ def main():
         'controls': results,
     }
     (work_root / 'controls_summary.json').write_text(json.dumps(summary, indent=2) + '\n')
-    print(f'[b3sum-controls] PASS: {len(results)}/{len(CONTROLS)} planted faults rejected cleanly in {summary["seconds"]}s')
+    print(f'[b3sum-controls] PASS: {len(results)}/{len(cases_for(target))} planted faults rejected cleanly in {summary["seconds"]}s')
 
 
 if __name__ == '__main__':

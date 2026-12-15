@@ -20,6 +20,15 @@ abbrev core.num.niche_types.NonZeroUsizeInner := Unit
 structure core.num.nonzero.NonZero (T : Type _) (_Inner : Type _) where
   val : T
 
+/-- Descriptor identity and an uninterpreted file token. Not a model of
+    kernel offsets, aliasing or storage. -/
+structure std.fs.File where
+  fd : I32
+  tag : Nat
+
+structure std.os.fd.owned.BorrowedFd where
+  value : I32
+
 /-- Model of `std::path::PathBuf`, `std::path::Path`, and `std::ffi::OsStr`. -/
 abbrev std.path.PathBuf := String
 abbrev std.path.Path := String

@@ -267,7 +267,7 @@ release scripts build from fresh `HEAD` clones.
 | Check | What it verifies | Known limits |
 |---|---|---|
 | `cargo nextest run --locked --release` | Unit, CLI, `--check`, `--outboard`, PTY, FD-budget, and `io_uring` tests on all three GitHub-hosted CI targets | Runs on GitHub-hosted VMs (not dedicated native fleet hardware); BLAKE3 kernel proofs live in `blake3-servil-core`, not this crate |
-| `python3 tools/verify/run.py --controls` | [Lean 4 source verification](tools/verify/README.md): 70 claims, 31 Rust entry points, kernel replay on dev + release and 32 planted Rust faults. Includes `--check` verdicts, buffered output, the XOF block loop and Bao-tree pre-order construction. | Assumes explicit contracts for lower services. Does not prove the entire CLI, filesystem, stdout, build system or compiled binary. |
+| `python3 tools/verify/run.py --controls` | [Lean 4 source verification](tools/verify/README.md): 96 claims and 42 planted faults on macOS; 104 claims and 46 planted faults on Linux. Both profiles with kernel replay. Checks `--check` verdicts, XOF and Bao-tree ordering, packet read sizes, EOF vs buffer limits and promotion from a prefix to streaming. On Linux the cache probe cannot treat a nonblocking zero as EOF. | Assumes explicit reader and lower-service contracts. Does not prove the entire CLI, filesystem, stdout, build system or compiled binary. |
 | `python3 tools/b3sum_controls.py` | 20 staged planted-fault controls on Linux (fd/ring/mmap/cancel/keyed/bounds/terminal-escaping regressions) | Targeted regression controls, not full repository-wide mutation coverage |
 | `python3 tools/unsafe_reasons.py` | Proximity check that shipped `unsafe` sites carry a `Sound:` comment and shipped `debug_assert*!` carries `Debug-only:` | Syntactic check; does not prove soundness of `unsafe` blocks |
 | `python3 tools/dependency_policy.py` & `controls` (`cargo-deny` / `cargo-vet`) | Dependency graph policy: the only third-party crate (`libc`) is exempted (not audited) in `supply-chain/config.toml`; `blake3-servil*` are published registry dependencies checksummed in `Cargo.lock` and audited in `supply-chain/audits.toml` | Rust toolchains are version-selected via `rustup` rather than manifest-hash-pinned; `--keyed` retains the 32-byte key in process memory until exit without zeroization or core-dump suppression |
@@ -284,7 +284,7 @@ cargo fmt --all -- --check
 cargo clippy --locked --bins -- -D warnings
 cargo nextest run --locked --release
 python3 tools/verify/test_verify.py
-python3 tools/verify/run.py --controls  # Lean 4 C2SP proofs + kernel replay + 32 planted Rust faults
+python3 tools/verify/run.py --controls  # Lean 4 C2SP proofs + kernel replay + planted Rust faults
 python3 tools/unsafe_reasons.py
 python3 tools/b3sum_controls.py         # Linux: 20 staged planted-fault controls
 sh tools/ci-tools.sh cargo-deny cargo-vet

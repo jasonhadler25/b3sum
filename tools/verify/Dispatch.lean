@@ -72,15 +72,12 @@ theorem hash_slice_32_c2sp [rt : B3sumRuntime]
   obtain ⟨b, h⟩ := hh.use_pool_total input.len
   exact hash_on_choice hb mode input b h
 
-/-- **Theorem (`B3sumVerify.update_c2sp`):** For ANY `use_pool_for` decision (serial OR
-    multithreaded), `b3sum::update hasher input` appends `input` cleanly to `hasher.data`
-    without dropping, reordering, or mutating any byte or changing `hasher.mode`. -/
-theorem update_c2sp [rt : B3sumRuntime]
-    (hb : Blake3Contract rt) (hh : HostContract rt)
+/-- One decision suffices. No host reporting, formatting or I/O contract. -/
+theorem update_on_choice [rt : B3sumRuntime] (hb : Blake3Contract rt)
     (h : blake3_servil.wrappers.Hasher) (input : S U8)
-    (room : h.data.length + input.val.length < 2^64) :
+    (room : h.data.length + input.val.length < 2^64)
+    (usePool : Bool) (hpool : rt.use_pool_for input.len = ok usePool) :
     update h input = ok ⟨h.mode, h.data ++ input.val⟩ := by
-  obtain ⟨usePool, hpool⟩ := hh.use_pool_total input.len
   cases usePool with
   | false =>
     obtain ⟨_,_,run,back⟩ := hb.hasher_update_exact h input room
@@ -90,6 +87,16 @@ theorem update_c2sp [rt : B3sumRuntime]
     obtain ⟨_,_,run,back⟩ := hb.hasher_update_mt_exact h input room
     simp only [update, use_pool_for, hpool, bind_ok, ↓reduceIte,
                blake3_servil.throughput.update_multithreaded, run, back, uncurry_apply_pair]
+
+/-- Either serial or multithreaded dispatch appends the full input
+    without dropping, reordering or changing any byte or the mode. -/
+theorem update_c2sp [rt : B3sumRuntime]
+    (hb : Blake3Contract rt) (hh : HostContract rt)
+    (h : blake3_servil.wrappers.Hasher) (input : S U8)
+    (room : h.data.length + input.val.length < 2^64) :
+    update h input = ok ⟨h.mode, h.data ++ input.val⟩ := by
+  obtain ⟨usePool, hpool⟩ := hh.use_pool_total input.len
+  exact update_on_choice hb h input room usePool hpool
 
 /-- **Theorem (`B3sumVerify.streaming_update_split_c2sp`):** Streaming arbitrary chunks `c1`, `c2`
     through `b3sum::update` and finalizing yields the exact C2SP `Blake3` digest of `c1 ++ c2`,

@@ -6,10 +6,10 @@ open Aeneas Aeneas.Std Result ControlFlow Error
 open b3sum_api
 
 /-! Stdlib models and the `B3sumRuntime` boundary class for `b3sum` verification.
-    Every `blake3-servil` call and OS/stdout I/O call is parameterized through
-    `B3sumRuntime` so no implementation assumption is hidden as an axiom. -/
+    `B3sumRuntime` models the library and reporting slots. `FileCalls` below
+    models the separate input services. -/
 
-/-- All external `blake3-servil` and OS/I/O boundary operations called by `b3sum`. -/
+/-- External `blake3-servil`, scheduling and output operations. -/
 class B3sumRuntime where
   -- `blake3-servil` / `blake3-servil-core` library boundary (governed by `Blake3Contract` -> C2SP `Blake3.lean`):
   b3_hash_with : blake3_servil_core.Mode → Slice U8 → Result blake3_servil_core.Hash
@@ -47,7 +47,63 @@ class B3sumRuntime where
       Result (core.result.Result Unit err.Error × output.OutBuf)
   format_args : core.fmt.Arguments → Result String
 
+/-- Reader services. The two `update_from_counted` calls pass `&mut File`
+    or `&mut PreadReader`: the instantiated Aeneas calls return both the
+    updated hasher and the reader writeback (unlike the by-value template).
+    No result is built in, not even EOF, a successful read or a byte count. -/
+class FileCalls where
+  minimum : Usize
+  kind : core.io.error.Error → core.io.error.ErrorKind
+  raw : core.io.error.Error → Option I32
+  espipe : I32
+  -- One error observation, arbitrary in the Linux step theorems.
+  -- Fixed through a single execution in the pure value model.
+  last : core.io.error.Error
+  read : std.fs.File → Slice U8 →
+    Result (core.result.Result Usize core.io.error.Error × std.fs.File × Slice U8)
+  pread : std.os.fd.owned.BorrowedFd → U64 → Slice U8 →
+    Result (core.result.Result Usize core.io.error.Error × U64 × Slice U8)
+  capped : I32 → file_end.CapReadKind → alloc.vec.Vec U8 → Usize →
+    Result (core.result.Result Bool core.io.error.Error × alloc.vec.Vec U8)
+  counted : {T : Type} → alloc.io.read.Read T → blake3_servil.wrappers.Hasher → T →
+    Result (core.result.Result U64 core.io.error.Error × blake3_servil.wrappers.Hasher × T)
+
 namespace b3sum_api
+
+/-! ### Input calls and the two `&mut` reader dictionaries -/
+
+deriving instance DecidableEq for core.io.error.ErrorKind
+
+def core.io.error.ErrorKind.Insts.CoreCmpPartialEqErrorKind.eq
+    (a b : core.io.error.ErrorKind) : Result Bool := ok (decide (a = b))
+
+def core.option.Option.Insts.CoreCmpPartialEqOption.eq {T : Type _}
+    (cmp : core.cmp.PartialEq T T) : Option T → Option T → Result Bool
+  | some x, some y => cmp.eq x y
+  | none, none => ok true
+  | _, _ => ok false
+
+def std.fs.File.Insts.StdOsFdRawAsRawFd.as_raw_fd (f : std.fs.File) : Result I32 := ok f.fd
+def std.fs.File.Insts.StdOsFdOwnedAsFd.as_fd (f : std.fs.File) : Result std.os.fd.owned.BorrowedFd := ok ⟨f.fd⟩
+def Mut0T.Insts.StdOsFdOwnedAsFd.as_fd {T : Type _} (d : std.os.fd.owned.AsFd T) := d.as_fd
+
+/-- `Read` for `&mut R` delegates to `R::read` with its reader and slice
+    writebacks. The dictionary field, not an extra independent operation. -/
+def Mut0R.Insts.AllocIoReadRead.read {R : Type _} (d : alloc.io.read.Read R) := d.read
+
+section
+variable [files : FileCalls]
+def core.io.error.Error.kind (e : core.io.error.Error) := ok (files.kind e)
+def core.io.error.Error.raw_os_error (e : core.io.error.Error) := ok (files.raw e)
+abbrev std.io.error.Error.last_os_error := ok files.last
+abbrev libc.unix.bsd.apple.ESPIPE := ok files.espipe
+abbrev libc.unix.linux_like.linux_l4re_shared.ESPIPE := ok files.espipe
+abbrev std.fs.File.Insts.AllocIoReadRead.read := files.read
+abbrev file_end.pread_at := files.pread
+abbrev file_end.read_capped_with := files.capped
+abbrev update_from_counted {T : Type} := @FileCalls.counted files T
+abbrev min_packet_read_len := ok files.minimum
+end
 
 /-! ### Standard-library models -/
 

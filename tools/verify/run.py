@@ -3,7 +3,7 @@
 
 Used identically by normal users and GitHub Actions CI (Rule #8):
 
-    python3 tools/verify/run.py                 # verify 70 claims on dev + release + leanchecker
+    python3 tools/verify/run.py                 # 96 claims (104 on Linux), dev + release + leanchecker
     python3 tools/verify/run.py --controls      # also run planted semantic Rust fault controls
     python3 tools/verify/run.py --bootstrap-only
 
@@ -326,12 +326,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--target', type=str, default=None)
     parser.add_argument('--jobs', type=int, default=min(4, max(1, (os.cpu_count() or 2) // 2)))
     parser.add_argument('--controls', action='store_true', help='also run the planted semantic Rust fault controls')
+    parser.add_argument('--compact', action='store_true',
+                        help='with --out-dir and --controls: keep the certificates, summary and rejection logs, '
+                             'not each successful control workspace')
     parser.add_argument('--bootstrap-only', action='store_true')
     parser.add_argument('--use-env-tools', action='store_true', help='use already-provisioned AEB/LEANBIN/charon/aeneas from env')
     args = parser.parse_args(argv)
 
     if args.jobs < 1:
         parser.error('--jobs must be positive')
+    if args.compact and not (args.out_dir and args.controls):
+        parser.error('--compact requires --controls and --out-dir')
     if args.out_dir is not None:
         outside_repo(args.out_dir)
     if args.use_env_tools:
@@ -365,7 +370,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.controls:
             ccmd = [sys.executable, '-I', '-B', '-u', str(VER / 'controls.py'), str(out_dir / 'controls'),
                     '--jobs', str(args.jobs), '--baseline', str(out_dir / 'check')]
-            if own_tmp:
+            if own_tmp or args.compact:
                 ccmd.append('--discard')
             if args.target:
                 ccmd += ['--target', args.target]

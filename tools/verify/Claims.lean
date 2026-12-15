@@ -3,6 +3,8 @@ import Buffered
 import Check
 import Order
 import Outboard
+import ReadBack
+import FileResult
 
 #print axioms B3sumVerify.runtime_consistent
 #print axioms B3sumVerify.args_output_format_exact
@@ -74,3 +76,29 @@ import Outboard
 #print axioms B3sumVerify.outboard_node_eq_bao_preorder
 #print axioms B3sumVerify.outboard_finish_tree_exact
 #print axioms B3sumVerify.outboard_finish_tree_single_pair
+#print axioms B3sumVerify.update_on_choice
+#print axioms B3sumVerify.Packet.pause
+#print axioms B3sumVerify.Packet.request
+#print axioms B3sumVerify.Packet.Reads.account
+#print axioms B3sumVerify.Packet.safe
+#print axioms B3sumVerify.Packet.success
+#print axioms B3sumVerify.Packet.eof_observed
+#print axioms B3sumVerify.Packet.error_observed
+#print axioms B3sumVerify.Packet.of_reads
+#print axioms B3sumVerify.Packet.exact_reads
+#print axioms B3sumVerify.Packet.empty
+#print axioms B3sumVerify.Packet.retry_eof
+#print axioms B3sumVerify.Packet.packet_tail
+#print axioms B3sumVerify.Input.positioned
+#print axioms B3sumVerify.Input.fallback
+#print axioms B3sumVerify.Input.partial_error
+#print axioms B3sumVerify.Input.read_error
+#print axioms B3sumVerify.Input.after_read
+#print axioms B3sumVerify.Input.memory
+#print axioms B3sumVerify.Input.more_error
+#print axioms B3sumVerify.Input.promoted
+#print axioms B3sumVerify.Input.pread
+#print axioms B3sumVerify.Input.finish
+#print axioms B3sumVerify.Input.partial_never_matches
+#print axioms B3sumVerify.Input.reported
+#print axioms B3sumVerify.Input.possible

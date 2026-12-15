@@ -1,0 +1,32 @@
+import Contract
+import Dispatch
+import Output
+import Check
+import Order
+
+#print axioms B3sumVerify.runtime_consistent
+#print axioms B3sumVerify.args_output_format_exact
+#print axioms B3sumVerify.args_len_exact
+#print axioms B3sumVerify.args_quiet_exact
+#print axioms B3sumVerify.hash_slice_32_c2sp
+#print axioms B3sumVerify.update_c2sp
+#print axioms B3sumVerify.streaming_update_split_c2sp
+#print axioms B3sumVerify.is_terminal_hazard_exact
+#print axioms B3sumVerify.ascii_printable_safe
+#print axioms B3sumVerify.outbuf_accessors_exact
+#print axioms B3sumVerify.outbuf_poisoned_refuses_flush
+#print axioms B3sumVerify.outbuf_poisoned_refuses_write
+#print axioms B3sumVerify.outbuf_flush_ok
+#print axioms B3sumVerify.outbuf_flush_err_poisons
+#print axioms B3sumVerify.outbuf_write_bytes_buffered
+#print axioms B3sumVerify.outbuf_finish_line_exact
+#print axioms B3sumVerify.write_hash_text_c2sp
+#print axioms B3sumVerify.hex_half_byte_exact
+#print axioms B3sumVerify.emit_checked_result_match_quiet
+#print axioms B3sumVerify.emit_checked_result_match_verbose
+#print axioms B3sumVerify.emit_checked_result_mismatch
+#print axioms B3sumVerify.emit_checked_result_err_never_accepts
+#print axioms B3sumVerify.end_to_end_hash_and_check_c2sp
+#print axioms B3sumVerify.ordered_collector_drain_ordered
+#print axioms B3sumVerify.ordered_collector_insert_and_drain_exact
+#print axioms B3sumVerify.ordered_collector_stops_on_false

@@ -176,3 +176,15 @@ jobs:
             cmp "win-a/$base.b3" "win-b/$base.b3"
             echo "MATCH: $base byte-for-byte identical across 2 independent ubuntu-24.04 builders"
           done
+
+  verify_lean:
+    name: Lean 4 source verification (dev + release + leanchecker + 12 fault controls)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - name: Run Lean 4 unit tests, dev+release C2SP proofs, leanchecker replay, and 12 planted-fault controls
+        run: |
+          python3 tools/verify/test_verify.py
+          python3 tools/verify/run.py --controls
+

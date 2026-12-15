@@ -7,20 +7,22 @@ the exact intended module (NOT in Charon, Aeneas, rustc, or a timeout).
 Run from the repository root:
     python3 tools/verify/controls.py [OUTPUT_DIR]
 """
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import argparse
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
 VER = ROOT / 'tools' / 'verify'
 sys.path.insert(0, str(VER))
 import check
+from run import fresh_dir, outside_repo
 
 # (name, rel_path, old_text, new_text, expected_module, profile)
 CONTROLS: tuple[tuple[str, str, str, str, str, str], ...] = (
@@ -109,8 +111,64 @@ CONTROLS: tuple[tuple[str, str, str, str, str, str], ...] = (
         'src/check.rs',
         '        out.write_bytes(b": FAILED\\n")?;\n        out.finish_line()?;\n        Ok(false)',
         '        out.write_bytes(b": FAILED\\n")?;\n        out.finish_line()?;\n        Ok(true)',
-        'Check',
+        'Verdict',
         'dev',
+    ),
+    (
+        'check_file_error_accepts',
+        'src/check.rs',
+        '            out.finish_line()?;\n            return Ok(false);',
+        '            out.finish_line()?;\n            return Ok(true);',
+        'Verdict',
+        'release',
+    ),
+    (
+        'check_silent_match_rejects',
+        'src/check.rs',
+        '        Ok(true)\n    } else {\n        out.write_bytes(safe_display.as_bytes())?;',
+        '        Ok(!args.quiet())\n    } else {\n        out.write_bytes(safe_display.as_bytes())?;',
+        'Verdict',
+        'dev',
+    ),
+    (
+        'xof_skip_final_byte',
+        'src/output.rs',
+        '    while len > 0 {',
+        '    while len > 1 {',
+        'Emission',
+        'dev',
+    ),
+    (
+        'xof_zero_fill',
+        'src/output.rs',
+        '        output.fill(&mut block[..take_bytes]);',
+        '        output.fill(&mut block[..0]);',
+        'Emission',
+        'release',
+    ),
+    (
+        'xof_emit_stale_suffix',
+        'src/output.rs',
+        '        emit(&block[..take_bytes])?;',
+        '        emit(&block)?;',
+        'Emission',
+        'dev',
+    ),
+    (
+        'xof_ignore_last_callback_error',
+        'src/output.rs',
+        '        emit(&block[..take_bytes])?;',
+        '        let reply = emit(&block[..take_bytes]); if len > N as u64 { reply?; }',
+        'Emission',
+        'release',
+    ),
+    (
+        'xof_subtract_capacity',
+        'src/output.rs',
+        '        len -= take_bytes as u64;',
+        '        len -= N as u64;',
+        'Emission',
+        'release',
     ),
     (
         'ordered_collector_skip_emit',
@@ -227,8 +285,36 @@ CONTROLS: tuple[tuple[str, str, str, str, str, str], ...] = (
 )
 
 
+# As in BLAKE3 tools/verify/api/control_result.py, require a positive
+# proof diagnostic, not just a process that exited unsuccessfully.
+_LOCATION = re.compile(r'^(.+\.lean):\d+:\d+: error(?:\([^)]*\))?: (.*)$')
+_PROOF_ERRORS = ('unsolved goals', 'Tactic `', 'Type mismatch', 'Application type mismatch',
+                 'omega could not', '`simp` made no progress')
+_INVALID = ('timeout', 'timed out', 'maximum number of heartbeats', 'maximum recursion depth',
+            'out of memory', 'stack overflow', 'unknown identifier', 'unknown constant',
+            'unknown module', 'object file', 'failed to import', 'failed to synthesize',
+            'internal error', 'segmentation fault', 'panicked', 'interrupted')
+
+
+def proof_error(failure: check.LeanFailure, module: str) -> str | None:
+    if failure.module != module or failure.rc != 1:
+        return None
+    found = None
+    for line in failure.output.splitlines():
+        loc = _LOCATION.match(line)
+        message = loc[2] if loc else line
+        if any(word in message.lower() for word in _INVALID):
+            return None
+        if loc:
+            if not ('/' + loc[1]).endswith('/' + module + '.lean'):
+                return None
+            if not found and message.startswith(_PROOF_ERRORS):
+                found = line
+    return found
+
+
 def copy_crate(dst: Path) -> None:
-    dst.mkdir(parents=True, exist_ok=True)
+    dst.mkdir(parents=True)
     for name in ('Cargo.toml', 'Cargo.lock', 'src', 'build.rs', 'build_version.rs'):
         src = ROOT / name
         if src.is_dir():
@@ -237,11 +323,11 @@ def copy_crate(dst: Path) -> None:
             shutil.copy2(src, dst / name)
 
 
-def run_control(ctrl, target: str, work_root: Path, env: dict, aeb: Path, leanbin: Path) -> dict:
+def run_control(ctrl, target: str, work_root: Path, env: dict, aeb: Path, leanbin: Path, baseline: Path) -> dict:
     name, rel, old, new, expected_mod, prof = ctrl
     t0 = time.monotonic()
-    cdir = work_root / name
-    shutil.rmtree(cdir, ignore_errors=True)
+    cdir = outside_repo(work_root / name)
+    cdir.mkdir(parents=True)
     csrc = cdir / 'src_copy'
     cout = cdir / 'out'
     copy_crate(csrc)
@@ -251,123 +337,95 @@ def run_control(ctrl, target: str, work_root: Path, env: dict, aeb: Path, leanbi
     assert count == 1, f'control {name}: expected 1 match in {rel}, got {count}'
     fpath.write_text(text.replace(old, new, 1))
 
-    # Run verify_profile up through expected_mod; earlier steps MUST succeed and
-    # expected_mod MUST fail with a Lean type/proof error (non-zero exit, not timeout).
-    idx = check.MODULES.index(expected_mod)
-    prior_mod = check.MODULES[idx - 1] if idx > 0 else None
+    # Same translation, target, profile, binder and Lean flags as the baseline.
+    # Only a module-specific Lean failure is even a candidate for evidence.
+    try:
+        check.verify_profile(prof, target, cout, csrc, env, aeb, leanbin, stop_after=expected_mod)
+    except check.LeanFailure as failure:
+        evidence = proof_error(failure, expected_mod)
+        if not evidence:
+            raise AssertionError(f'{name}: expected a proof error in {expected_mod}; see {cout / prof}') from failure
+    else:
+        raise AssertionError(f'{name}: survived in {expected_mod}')
 
-    # Execute inside a single check_control flow reusing charon/aeneas output:
-    w = cout / prof
-    w.mkdir(parents=True, exist_ok=True)
-    c_env = dict(env, CARGO_TARGET_DIR=str(cdir / 'cargo-target'))
+    def funs(root):
+        text = (root / prof / 'gen/B3sum/Funs.lean').read_text()
+        return re.sub(r'/-.*?-/', '', text, flags=re.S)
 
-    def step(cmd, *, cwd, env_map, log, timeout=180):
-        p = subprocess.run(
-            ['timeout', '-k', '2s', f'{timeout}s', *cmd],
-            cwd=cwd, env=env_map, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-        )
-        log.write_text(p.stdout)
-        return p.returncode, p.stdout
+    assert funs(cout) != funs(baseline), f'{name}: no change to translated functions'
+    elapsed = round(time.monotonic() - t0, 2)
+    print(f'[control] PASS {name} ({prof}) -> {evidence} ({elapsed}s)', flush=True)
+    return {'name': name, 'profile': prof, 'rejected_in': expected_mod, 'rc': 1,
+            'diagnostic': evidence, 'seconds': elapsed}
 
-    for d in ('raw', 'gen/B3sum', 'obj/B3sum'):
-        (w / d).mkdir(parents=True, exist_ok=True)
-    charon_cmd = ['charon', 'cargo', '--sysroot', 'default', '--preset=aeneas', '--dest-file', str(w / 'b3sum.llbc')]
-    for s in check.START_FROM:
-        charon_cmd += ['--start-from', s]
-    for o in check.OPAQUE:
-        charon_cmd += ['--opaque', o]
-    charon_cmd += ['--', '--bin', 'b3sum', '--locked', '--target', target]
-    if prof == 'release':
-        charon_cmd.append('--release')
-    rc, out = step(charon_cmd, cwd=csrc, env_map=c_env, log=w / 'charon.log')
-    assert rc == 0, f'{name}: charon unexpectedly failed (rc={rc}):\n{out[-1000:]}'
 
-    rc, out = step([
-        'aeneas', '-backend', 'lean', '-namespace', check.NS, '-split-files',
-        '-no-progress-bar', '-emit-json', '-max-heartbeats', '8000000',
-        '-max-recdepth', '16000', '-print-error-emitters', '-filter-trait-methods',
-        '-dest', str(w / 'raw'), str(w / 'b3sum.llbc'),
-    ], cwd=csrc, env_map=c_env, log=w / 'aeneas.log', timeout=120)
-    assert rc == 0, f'{name}: aeneas unexpectedly failed (rc={rc}):\n{out[-1000:]}'
+def check_baseline(path: Path, target: str) -> str:
+    info = json.loads((path / 'summary.json').read_bytes())
+    assert info['target'] == target and info['spec_sha256'] == check.SPEC_SHA256
+    assert info['input_sha256'] == check.input_digest(), 'baseline out of date; rerun check.py'
+    assert info['profile_delta'] == check.check_profile_delta(path / 'dev', path / 'release')
+    for prof in ('dev', 'release'):
+        data = info['profiles'][prof]
+        assert data['target'] == target and data['profile'] == prof
+        assert tuple(data['certificate']['claims']) == check.CLAIMS
+        assert data['funs_sha256'] == check.sha256((path / prof / 'gen/B3sum/Funs.lean').read_bytes()).hexdigest()
+    return info['input_sha256']
 
-    shutil.copy2(VER / 'B3sum' / 'TypesExternal.lean', w / 'gen' / 'B3sum' / 'TypesExternal.lean')
-    shutil.copy2(VER / 'B3sum' / 'FunsExternal.lean', w / 'gen' / 'B3sum' / 'FunsExternal.lean')
-    (w / 'gen' / 'B3sum' / 'Types.lean').write_text(
-        (w / 'raw' / 'Types.lean').read_text().replace('public import TypesExternal', 'public import B3sum.TypesExternal')
-    )
-    funs = (w / 'raw' / 'Funs.lean').read_text()
-    funs = funs.replace('public import Types', 'public import B3sum.Types')
-    funs = funs.replace('public import FunsExternal', 'public import B3sum.FunsExternal')
-    marker = f'namespace {check.NS}\n'
-    funs = funs.replace(marker, marker + 'variable [rt : B3sumRuntime]\n', 1)
-    (w / 'gen' / 'B3sum' / 'Funs.lean').write_text(funs)
 
-    libs = [str(w / 'obj'), str(aeb / '.lake/build/lib/lean')]
-    for pkg in sorted((aeb / '.lake/packages').iterdir()):
-        lib = pkg / '.lake/build/lib/lean'
-        if lib.is_dir():
-            libs.append(str(lib))
-    l_env = dict(env, LEAN_PATH=':'.join(libs))
-
-    def lean_mod(src: Path, obj: Path, log: Path, root: Path):
-        return step([
-            str(leanbin / 'lean'), '-s', '192000', '-R', str(root),
-            '-Dweak.linter.concreteInstances=false', '-DwarningAsError=true',
-            '-o', str(obj), str(src),
-        ], cwd=ROOT, env_map=l_env, log=log, timeout=90)
-
-    for src, obj, log, root in [
-        (VER / 'spec' / 'Blake3.lean', w / 'obj' / 'Blake3.olean', w / 'Blake3.log', VER / 'spec'),
-        (VER / 'Checked.lean', w / 'obj' / 'Checked.olean', w / 'Checked.log', VER),
-        *((w / 'gen' / 'B3sum' / f'{m}.lean', w / 'obj' / 'B3sum' / f'{m}.olean', w / f'B3sum.{m}.log', w / 'gen')
-          for m in ('TypesExternal', 'Types', 'FunsExternal', 'Funs')),
-    ]:
-        rc, out = lean_mod(src, obj, log, root)
-        assert rc == 0, f'{name}: prerequisite {src.name} failed (rc={rc}):\n{out[-1000:]}'
-
-    for m in check.MODULES[: idx + 1]:
-        rc, out = lean_mod(VER / f'{m}.lean', w / 'obj' / f'{m}.olean', w / f'{m}.log', VER)
-        if m != expected_mod:
-            assert rc == 0, f'{name}: earlier module {m} unexpectedly failed (rc={rc}):\n{out[-1000:]}'
-        else:
-            assert rc != 0 and rc != 124, f'{name}: expected Lean rejection in {m}, got rc={rc}'
-            assert 'error:' in out or 'error(' in out, f'{name}: missing Lean error diagnostic in {m}:\n{out[-1000:]}'
-            elapsed = round(time.monotonic() - t0, 2)
-            print(f'[control] PASS {name} ({prof}) -> rejected in {m} ({elapsed}s)', flush=True)
-            return {'name': name, 'profile': prof, 'rejected_in': m, 'rc': rc, 'seconds': elapsed}
-
-    raise AssertionError(f'{name}: unreachable')
+def run_cases(work_root: Path, target: str, env: dict, aeb: Path, leanbin: Path,
+              baseline: Path, jobs: int, discard: bool) -> list[dict]:
+    results = []
+    queue = iter(CONTROLS)
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        pending = {}
+        while len(results) < len(CONTROLS):
+            while len(pending) < jobs and (case := next(queue, None)) is not None:
+                f = pool.submit(run_control, case, target, work_root, env, aeb, leanbin, baseline)
+                pending[f] = case[0]
+            done, _ = wait(pending, return_when=FIRST_COMPLETED)
+            for f in done:
+                name = pending.pop(f)
+                result = f.result()
+                assert result['name'] == name
+                results.append(result)
+                if discard:
+                    # Remove only this successful job's own fresh directory.
+                    shutil.rmtree(work_root / name)
+    results.sort(key=lambda r: [c[0] for c in CONTROLS].index(r['name']))
+    assert [r['name'] for r in results] == [c[0] for c in CONTROLS]
+    return results
 
 
 def main():
-    args = sys.argv[1:]
-    target = check.default_target()
-    out_arg = None
-    i = 0
-    while i < len(args):
-        if args[i] == '--target':
-            target = args[i + 1]
-            i += 2
-        else:
-            out_arg = args[i]
-            i += 1
-    work_root = Path(out_arg).resolve() if out_arg else Path(tempfile.mkdtemp(prefix='b3sum-controls-'))
-    work_root.mkdir(parents=True, exist_ok=True)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('out_dir', type=Path, nargs='?')
+    parser.add_argument('--target', default=check.default_target())
+    parser.add_argument('--baseline', type=Path, help='reuse a matching successful check.py run')
+    parser.add_argument('--jobs', type=int, default=min(4, max(1, (os.cpu_count() or 2) // 2)))
+    parser.add_argument('--discard', action='store_true', help='discard successful case workspaces')
+    args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error('--jobs must be positive')
+    work_root = fresh_dir(args.out_dir, 'b3sum-controls-')
+    print(f'[b3sum-controls] artifacts: {work_root}', flush=True)
+    target = args.target
     aeb = Path(os.environ['AEB']).resolve()
     leanbin = Path(os.environ['LEANBIN']).resolve()
     env = dict(os.environ)
     check.pinned(env, aeb, leanbin)
-
+    baseline = args.baseline
+    if baseline is None:
+        baseline = work_root / 'check'
+        subprocess.run([sys.executable, '-I', '-B', '-u', str(VER / 'check.py'), str(baseline), '--target', target],
+                       cwd=ROOT, env=env, check=True)
+    baseline = outside_repo(baseline)
+    inputs = check_baseline(baseline, target)
     t0 = time.monotonic()
-    results = []
-    workers = min(4, max(1, (os.cpu_count() or 2) // 2))
-    with ThreadPoolExecutor(max_workers=workers) as ex:
-        futs = {ex.submit(run_control, c, target, work_root, env, aeb, leanbin): c[0] for c in CONTROLS}
-        for f in as_completed(futs):
-            results.append(f.result())
-    results.sort(key=lambda r: [c[0] for c in CONTROLS].index(r['name']))
+    results = run_cases(work_root, target, env, aeb, leanbin, baseline, args.jobs, args.discard)
+    assert check.input_digest() == inputs, 'verification inputs changed during controls'
     summary = {
         'target': target,
+        'input_sha256': inputs,
         'total': len(results),
         'seconds': round(time.monotonic() - t0, 2),
         'controls': results,

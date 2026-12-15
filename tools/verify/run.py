@@ -3,8 +3,8 @@
 
 Used identically by normal users and GitHub Actions CI (Rule #8):
 
-    python3 tools/verify/run.py                 # verify all 50 claims on dev + release + leanchecker
-    python3 tools/verify/run.py --controls      # also run all 25 planted semantic Rust fault controls
+    python3 tools/verify/run.py                 # verify 70 claims on dev + release + leanchecker
+    python3 tools/verify/run.py --controls      # also run planted semantic Rust fault controls
     python3 tools/verify/run.py --bootstrap-only
 
 Downloads are verified by SHA-256 before extraction into `--toolchain-dir`
@@ -23,6 +23,9 @@ import subprocess
 import sys
 import tempfile
 import time
+
+if not __debug__:
+    raise SystemExit('b3sum verification requires Python assertions; do not use -O')
 
 ROOT = Path(__file__).resolve().parents[2]
 VER = ROOT / 'tools' / 'verify'
@@ -300,20 +303,43 @@ def ensure_cargo_cache(cargo_home: Path) -> None:
     marker.write_text(lock_hash + '\n')
 
 
+def outside_repo(path: Path) -> Path:
+    path = path.expanduser().resolve()
+    if path.is_relative_to(ROOT):
+        raise ValueError(f'choose a directory outside the repository: {path}')
+    return path
+
+
+def fresh_dir(path: Path | None, prefix: str) -> Path:
+    if path is None:
+        base = outside_repo(Path(tempfile.gettempdir()))
+        return Path(tempfile.mkdtemp(prefix=prefix, dir=base))
+    folder = outside_repo(path)
+    folder.mkdir(parents=True, exist_ok=False)
+    return folder
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--toolchain-dir', type=Path, default=Path.home() / '.cache' / 'b3sum-lean-verify')
-    parser.add_argument('--out-dir', type=Path, default=None)
+    parser.add_argument('--out-dir', type=Path, help='keep artifacts in a NEW directory outside the repository')
     parser.add_argument('--target', type=str, default=None)
-    parser.add_argument('--controls', action='store_true', help='also run all 25 planted semantic Rust fault controls')
+    parser.add_argument('--jobs', type=int, default=min(4, max(1, (os.cpu_count() or 2) // 2)))
+    parser.add_argument('--controls', action='store_true', help='also run the planted semantic Rust fault controls')
     parser.add_argument('--bootstrap-only', action='store_true')
     parser.add_argument('--use-env-tools', action='store_true', help='use already-provisioned AEB/LEANBIN/charon/aeneas from env')
     args = parser.parse_args(argv)
 
+    if args.jobs < 1:
+        parser.error('--jobs must be positive')
+    if args.out_dir is not None:
+        outside_repo(args.out_dir)
     if args.use_env_tools:
-        env = dict(os.environ)
+        aeb = Path(os.environ['AEB']).resolve()
+        env = proof_env(os.environ, aeb.parents[1], Path(os.environ['LEANBIN']), Path(os.environ['CARGO_HOME']))
+        assert Path(env['AEB']) == aeb, 'AEB must be the backends/lean directory of the pinned Aeneas'
     else:
-        tc_dir = args.toolchain_dir.expanduser().resolve()
+        tc_dir = outside_repo(args.toolchain_dir)
         tc_dir.mkdir(parents=True, exist_ok=True)
         archives = ARCHIVES[host_key()]
         ensure_rust_toolchain()
@@ -329,8 +355,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     own_tmp = args.out_dir is None
-    out_dir = Path(tempfile.mkdtemp(prefix='b3sum-verify-')) if own_tmp else args.out_dir.expanduser().resolve()
-    out_dir.mkdir(parents=True, exist_ok=True)
+    out_dir = fresh_dir(args.out_dir, 'b3sum-verify-')
     try:
         t0 = time.monotonic()
         cmd = [sys.executable, '-I', '-B', '-u', str(VER / 'check.py'), str(out_dir / 'check')]
@@ -338,7 +363,10 @@ def main(argv: list[str] | None = None) -> int:
             cmd += ['--target', args.target]
         subprocess.run(cmd, cwd=ROOT, env=env, check=True)
         if args.controls:
-            ccmd = [sys.executable, '-I', '-B', '-u', str(VER / 'controls.py'), str(out_dir / 'controls')]
+            ccmd = [sys.executable, '-I', '-B', '-u', str(VER / 'controls.py'), str(out_dir / 'controls'),
+                    '--jobs', str(args.jobs), '--baseline', str(out_dir / 'check')]
+            if own_tmp:
+                ccmd.append('--discard')
             if args.target:
                 ccmd += ['--target', args.target]
             subprocess.run(ccmd, cwd=ROOT, env=env, check=True)

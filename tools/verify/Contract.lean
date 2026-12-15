@@ -175,19 +175,21 @@ theorem encodeHex_length (bs : List UInt8) : (encodeHex bs).length = 2 * bs.leng
   | nil => rfl
   | cons _ t ih => simp only [encodeHex, List.flatMap_cons, List.length_append, List.length_cons, List.length_nil] at ih ⊢; omega
 
-/-- **Verified `blake3-servil` library contract (`Blake3Contract`):**
-    Captures the exact C2SP functional guarantees discharged by `servil-software-factory/BLAKE3`'s
-    Lean 4 proof suites (`tools/verify/api/`), connecting `b3sum` end-to-end to `Blake3.lean`. -/
+/-- Value contract used at the `blake3-servil` boundary, not a linkage proof.
+    The abstract Hasher represents a live, unpoisoned instance. Do not ask
+    a real worker to accept messages past BLAKE3's cumulative byte limit. -/
 structure Blake3Contract (rt : B3sumRuntime) : Prop where
   hash_with_exact : ∀ (m : blake3_servil_core.Mode) (inp : S U8),
     ∃ h, rt.b3_hash_with m inp = ok h ∧ h.val.map byte = c2spDigest m inp.val
   hasher_new_exact : ∀ (m : blake3_servil_core.Mode) (hint : Option U64),
     rt.b3_hasher_new m hint = ok ⟨m, []⟩
   hasher_update_exact : ∀ (h : blake3_servil.wrappers.Hasher) (inp : S U8),
-    rt.b3_hasher_update h inp = ok (⟨h.mode, h.data ++ inp.val⟩, fun x => x)
+    h.data.length + inp.val.length < 2^64 →
+    ∃ h' back, rt.b3_hasher_update h inp = ok (h', back) ∧ back h' = ⟨h.mode, h.data ++ inp.val⟩
   hasher_update_mt_exact : ∀ (h : blake3_servil.wrappers.Hasher) (inp : S U8),
-    rt.b3_hasher_update_mt h inp = ok (⟨h.mode, h.data ++ inp.val⟩, fun x => x)
-  hasher_finalize_exact : ∀ (h : blake3_servil.wrappers.Hasher),
+    h.data.length + inp.val.length < 2^64 →
+    ∃ h' back, rt.b3_hasher_update_mt h inp = ok (h', back) ∧ back h' = ⟨h.mode, h.data ++ inp.val⟩
+  hasher_finalize_exact : ∀ (h : blake3_servil.wrappers.Hasher), h.data.length < 2^64 →
     ∃ d, rt.b3_hasher_finalize h = ok d ∧ d.val.map byte = c2spDigest h.mode h.data
   hash_as_bytes_exact : ∀ (h : blake3_servil_core.Hash),
     rt.b3_hash_as_bytes h = ok h
@@ -324,9 +326,9 @@ theorem runtime_consistent :
   refine ⟨exampleRuntime, ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩, ⟨?_, ?_, ?_, ?_, ?_⟩⟩
   · intro m inp; refine ⟨_, rfl, ?_⟩; rw [Std.Array.from_val]; exact map_byte_u8of _
   · intro _ _; rfl
-  · intro _ _; rfl
-  · intro _ _; rfl
-  · intro h; refine ⟨_, rfl, ?_⟩; rw [Std.Array.from_val]; exact map_byte_u8of _
+  · intro _ _ _; exact ⟨_, _, rfl, rfl⟩
+  · intro _ _ _; exact ⟨_, _, rfl, rfl⟩
+  · intro h _; refine ⟨_, rfl, ?_⟩; rw [Std.Array.from_val]; exact map_byte_u8of _
   · intro _; rfl
   · intro _ _; rfl
   · intro _; rfl

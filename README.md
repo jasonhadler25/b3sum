@@ -267,7 +267,7 @@ release scripts build from fresh `HEAD` clones.
 | Check | What it verifies | Known limits |
 |---|---|---|
 | `cargo nextest run --locked --release` | Unit, CLI, `--check`, `--outboard`, PTY, FD-budget, and `io_uring` tests on all three GitHub-hosted CI targets | Runs on GitHub-hosted VMs (not dedicated native fleet hardware); BLAKE3 kernel proofs live in `blake3-servil-core`, not this crate |
-| `python3 tools/verify/run.py --controls` | Source-level Lean 4.36.0 verification (Charon + Aeneas) of 21 unmodified `b3sum` functions (34 claims, including `--outboard` Bao-tree pre-order Merkle construction) against C2SP `Blake3.lean`, replayed by `leanchecker` on both `dev` and `release`, plus 17 planted semantic Rust fault controls (see [`tools/verify/README.md`](tools/verify/README.md)) | Assumes `blake3-servil` satisfies `Blake3Contract` (proved separately in `servil-software-factory/BLAKE3`) and OS/formatting calls satisfy `HostContract`; outside source-level scope: build system, `rustc`, LLVM, Rust stdlib, OS |
+| `python3 tools/verify/run.py --controls` | [Lean 4 source verification](tools/verify/README.md): 70 claims, 31 Rust entry points, kernel replay on dev + release and 32 planted Rust faults. Includes `--check` verdicts, buffered output, the XOF block loop and Bao-tree pre-order construction. | Assumes explicit contracts for lower services. Does not prove the entire CLI, filesystem, stdout, build system or compiled binary. |
 | `python3 tools/b3sum_controls.py` | 20 staged planted-fault controls on Linux (fd/ring/mmap/cancel/keyed/bounds/terminal-escaping regressions) | Targeted regression controls, not full repository-wide mutation coverage |
 | `python3 tools/unsafe_reasons.py` | Proximity check that shipped `unsafe` sites carry a `Sound:` comment and shipped `debug_assert*!` carries `Debug-only:` | Syntactic check; does not prove soundness of `unsafe` blocks |
 | `python3 tools/dependency_policy.py` & `controls` (`cargo-deny` / `cargo-vet`) | Dependency graph policy: the only third-party crate (`libc`) is exempted (not audited) in `supply-chain/config.toml`; `blake3-servil*` are published registry dependencies checksummed in `Cargo.lock` and audited in `supply-chain/audits.toml` | Rust toolchains are version-selected via `rustup` rather than manifest-hash-pinned; `--keyed` retains the 32-byte key in process memory until exit without zeroization or core-dump suppression |
@@ -284,7 +284,7 @@ cargo fmt --all -- --check
 cargo clippy --locked --bins -- -D warnings
 cargo nextest run --locked --release
 python3 tools/verify/test_verify.py
-python3 tools/verify/run.py --controls  # Lean 4 C2SP proofs (dev+release+leanchecker) + 12 fault controls
+python3 tools/verify/run.py --controls  # Lean 4 C2SP proofs + kernel replay + 32 planted Rust faults
 python3 tools/unsafe_reasons.py
 python3 tools/b3sum_controls.py         # Linux: 20 staged planted-fault controls
 sh tools/ci-tools.sh cargo-deny cargo-vet

@@ -1,13 +1,11 @@
-"""Extract unmodified b3sum with Charon and Aeneas, prove all 50 Lean claims
-against C2SP Blake3.lean (including Bao-tree pre-order Merkle outboard
-construction, complete OutBuf write_bytes branches, checkfile parsing helpers,
-ordered collector finish, CLI option-like boundary, and UTF-16 helpers), and
-replay the exported proof certificate with leanchecker in both Cargo dev and
-release profiles.
+"""Extract unmodified b3sum with Charon and Aeneas, check the C2SP, output,
+XOF, verdict, ordering and Bao outboard proofs, and replay the exported
+certificate with leanchecker in both Cargo dev and release profiles.
 
 Run from the repository root:
     python3 tools/verify/check.py [OUTPUT_DIR]
 """
+import argparse
 from hashlib import sha256
 import json
 import os
@@ -22,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 VER = ROOT / 'tools' / 'verify'
 sys.path.insert(0, str(VER))
 import certificate
+from run import fresh_dir
 
 RUST = '739adecd444342128b4ef32cbbd8352856cb1651'
 CHARON = '0.1.341'
@@ -39,6 +38,7 @@ START_FROM = (
     'crate::output::OutBuf::write_bytes',
     'crate::output::OutBuf::flush',
     'crate::output::write_hash_text',
+    'crate::output::for_each_output_block',
     'crate::check::hex_half_byte',
     'crate::check::is_stdin_role',
     'crate::check::ParsedCheckLine::display_str',
@@ -78,7 +78,8 @@ OPAQUE = (
     'blake3_servil_core::_',
 )
 
-MODULES = ('Contract', 'Dispatch', 'Output', 'Check', 'Order', 'Outboard', 'Claims')
+MODULES = ('Contract', 'Dispatch', 'Verdict', 'Output', 'Check', 'Order', 'Outboard',
+           'Window', 'Emission', 'Buffered', 'Claims')
 
 CLAIMS = (
     'B3sumVerify.runtime_consistent',
@@ -88,6 +89,7 @@ CLAIMS = (
     'B3sumVerify.args_is_standard_32_exact',
     'B3sumVerify.args_check_exact',
     'B3sumVerify.args_seek_exact',
+    'B3sumVerify.hash_on_choice',
     'B3sumVerify.hash_slice_32_c2sp',
     'B3sumVerify.update_c2sp',
     'B3sumVerify.streaming_update_split_c2sp',
@@ -105,6 +107,25 @@ CLAIMS = (
     'B3sumVerify.outbuf_write_bytes_oversized_direct_err_poisons',
     'B3sumVerify.outbuf_finish_line_exact',
     'B3sumVerify.write_hash_text_c2sp',
+    'B3sumVerify.report_verdict',
+    'B3sumVerify.report_error_never_true',
+    'B3sumVerify.report_true_iff',
+    'B3sumVerify.quiet_accept_exact',
+    'B3sumVerify.hash_report_c2sp',
+    'B3sumVerify.xof_digest',
+    'B3sumVerify.xof_length',
+    'B3sumVerify.xof_prefix',
+    'B3sumVerify.window_split',
+    'B3sumVerify.reader_consistent',
+    'B3sumVerify.chunks_flatten',
+    'B3sumVerify.chunk_sizes',
+    'B3sumVerify.emit_step',
+    'B3sumVerify.emit_zero',
+    'B3sumVerify.emit_blocks_exact',
+    'B3sumVerify.emit_blocks_c2sp',
+    'B3sumVerify.emit_blocks_error',
+    'B3sumVerify.emit_buffered_c2sp',
+    'B3sumVerify.emit_poisoned',
     'B3sumVerify.hex_half_byte_exact',
     'B3sumVerify.check_is_stdin_role_exact',
     'B3sumVerify.parsed_check_line_display_escaped',
@@ -151,6 +172,9 @@ DEFINITIONS = (
     'b3sum_api.output.OutBuf.flush',
     'b3sum_api.output.OUT_BUF_CAP',
     'b3sum_api.output.write_hash_text',
+    'b3sum_api.output.for_each_output_block',
+    'b3sum_api.output.for_each_output_block_loop',
+    'b3sum_api.output.for_each_output_block_loop.body',
     'b3sum_api.check.hex_half_byte',
     'b3sum_api.check.is_stdin_role',
     'b3sum_api.check.ParsedCheckLine.display_str',
@@ -168,6 +192,11 @@ DEFINITIONS = (
     'b3sum_api.outboard.finish_tree',
     'b3sum_api.outboard.finish_tree_loop',
     'b3sum_api.outboard.finish_tree_loop.body',
+    'Blake3.output',
+    'Blake3.blake3',
+    'B3sumVerify.window',
+    'B3sumVerify.chunks',
+    'B3sumVerify.deliver',
 )
 
 SIGNATURES = """import Claims
@@ -195,11 +224,11 @@ open Aeneas Aeneas.Std Result b3sum_api B3sumVerify
 #check (update_c2sp :
     ∀ [rt : B3sumRuntime], Blake3Contract rt → HostContract rt →
       ∀ (h : blake3_servil.wrappers.Hasher) (slice : S U8),
-        update h slice = ok ⟨h.mode, h.data ++ slice.val⟩)
+        h.data.length + slice.val.length < 2^64 → update h slice = ok ⟨h.mode, h.data ++ slice.val⟩)
 #check (streaming_update_split_c2sp :
     ∀ [rt : B3sumRuntime], Blake3Contract rt → HostContract rt →
       ∀ (mode : blake3_servil_core.Mode) (hint : Option U64) (p1 p2 : S U8),
-        ∃ out,
+        p1.val.length + p2.val.length < 2^64 → ∃ out,
           (do let h0 ← blake3_servil.wrappers.Hasher.new mode hint
               let h1 ← update h0 p1
               let h2 ← update h1 p2
@@ -243,6 +272,32 @@ open Aeneas Aeneas.Std Result b3sum_api B3sumVerify
           (do let found ← hash_slice_32 mode input
               check.emit_checked_result display expected (.Ok found) a out) = ok (.Ok accepted, out') ∧
           (accepted = true ↔ expected.val.map byte = c2spDigest mode input.val))
+#check (report_error_never_true :
+    ∀ [B3sumRuntime] (d : Str) (expected : blake3_servil_core.Hash) (e : err.Error)
+      (a : Args) (o last : output.OutBuf),
+        check.emit_checked_result d expected (.Err e) a o ≠ ok (.Ok true, last))
+#check (hash_report_c2sp :
+    ∀ [rt : B3sumRuntime], Blake3Contract rt →
+      ∀ (mode : blake3_servil_core.Mode) (input : S U8) (d : Str) (expected : blake3_servil_core.Hash)
+        (a : Args) (o last : output.OutBuf) (b : Bool),
+        (do let found ← hash_slice_32 mode input
+            check.emit_checked_result d expected (.Ok found) a o) = ok (.Ok b, last) →
+        (b = true ↔ expected.val.map byte = c2spDigest mode input.val))
+#check (reader_consistent : ∃ rt, Blake3Contract rt ∧ HostContract rt ∧ ReaderContract rt)
+#check (emit_blocks_c2sp :
+    ∀ {T : Type} [rt : B3sumRuntime], ReaderContract rt →
+      ∀ (f : Emit T) (e : T) (cap : Usize), 0 < cap.val → ∀ (r : Reader) (len : U64),
+        r.data.length < 2^64 → r.pos + len.val < 2^64 →
+        let xs := chunks cap r len.val
+        (output.for_each_output_block cap f r len e = ok (.Ok ()) ↔ ∃ stop, Sent f e xs stop) ∧
+        xs.flatMap (fun s => s.val.map byte) = (xof r.mode r.data (r.pos + len.val)).drop r.pos)
+#check (emit_blocks_error :
+    ∀ {T : Type} [rt : B3sumRuntime], ReaderContract rt →
+      ∀ (f : Emit T) (e : T) (cap : Usize), 0 < cap.val → ∀ (r : Reader) (len : U64),
+        r.data.length < 2^64 → r.pos + len.val < 2^64 →
+        ∀ (xs : List (S U8)) (x : S U8) (ys : List (S U8)) (s t : T) (err : core.io.error.Error),
+          chunks cap r len.val = xs ++ x :: ys → Sent f e xs s → f.call_mut s x = ok (.Err err,t) →
+          output.for_each_output_block cap f r len e = ok (.Err (.Io err)))
 #check (args_reject_duplicate_exact :
     ∀ [rt : B3sumRuntime], HostContract rt → ∀ (flag : Str) (seen : Bool),
       (seen = false → args.reject_duplicate flag seen = ok (.Ok ())) ∧
@@ -294,13 +349,21 @@ def default_target() -> str:
     raise RuntimeError(f'unsupported host platform {sys_name}/{mach}')
 
 
-def run(cmd, *, cwd=None, env=None, out=None, timeout=None):
+class LeanFailure(RuntimeError):
+    def __init__(self, module: str, rc: int, output: str):
+        self.module, self.rc, self.output = module, rc, output
+        super().__init__(f'{module}: Lean exit {rc}\n{output[:1200]}')
+
+
+def run(cmd, *, cwd=None, env=None, out=None, timeout=None, module=None):
     if timeout is not None:
         cmd = ['timeout', '-k', '2s', f'{timeout}s', *cmd]
     p = subprocess.run(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if out:
         Path(out).write_text(p.stdout)
     if p.returncode != 0:
+        if module is not None:
+            raise LeanFailure(module, p.returncode, p.stdout)
         sys.stderr.write(p.stdout)
         raise SystemExit(p.returncode)
     return p.stdout
@@ -339,22 +402,16 @@ def check_axioms(text):
 
 
 def norm_funs(text: str) -> list[str]:
-    """Normalize dev vs release expected arithmetic differences in generated Funs.lean."""
-    lines = text.splitlines()
-    out = []
-    for ln in lines:
-        s = ln.strip()
-        if s.startswith('let ') and ('wrapping_sub' in s or 'wrapping_add' in s or 'wrapping_mul' in s):
-            out.append('ARITH')
-        elif re.match(r'^let [a-z_][a-z0-9_]* ← [a-z0-9#_.]+ [\+\-\*] [a-z0-9#_.]+$', s):
-            out.append('ARITH')
-        elif s in ('then u + 32#u16', 'then ok (Std.U16.wrapping_add u 32#u16)'):
-            out.append('ARITH')
-        elif s == 'then' or s.startswith('then let '):
-            out.append('THEN')
-        else:
-            out.append(s)
-    return out
+    """Compare profiles only; never fed back to Lean. Retain operands and operations."""
+    ops = {'add': '+', 'sub': '-', 'mul': '*'}
+    def checked(m):
+        return f'{m[2]} {ops[m[1]]} {m[3]}'
+    text = re.sub(r'lift \(Std\.(?:U8|Usize|U64)\.wrapping_(add|sub|mul) ([\w#.]+) ([\w#.]+)\)',
+                  checked, text)
+    text = text.replace('then ok (Std.U16.wrapping_add u 32#u16)', 'then u + 32#u16')
+    assert 'wrapping_' not in text, 'unaudited wrapping arithmetic'
+    # The same then-branch fits on the previous line in dev only.
+    return [s.strip() for s in text.replace('then let i ← b - 48#u8', 'then\nlet i ← b - 48#u8').splitlines()]
 
 
 def check_profile_delta(dev_dir: Path, rel_dir: Path) -> dict:
@@ -366,12 +423,13 @@ def check_profile_delta(dev_dir: Path, rel_dir: Path) -> dict:
     dev_massert = df.count('massert ')
     rel_massert = rf.count('massert ')
     assert dev_massert == 0 and rel_massert == 0, f'unexpected massert counts dev={dev_massert} rel={rel_massert}'
-    rel_wrap = sum(rf.count(w) for w in ('wrapping_add', 'wrapping_sub', 'wrapping_mul'))
-    dev_wrap = sum(df.count(w) for w in ('wrapping_add', 'wrapping_sub', 'wrapping_mul'))
-    assert dev_wrap == 0 and rel_wrap == 30, f'unexpected wrapping op counts dev={dev_wrap} rel={rel_wrap}'
-    # Strip wrapping arithmetic lines vs checked arithmetic lines and ensure every other
-    # function body line matches (modulo release's un-CSE'd index temporaries in
-    # `write_hash_text` and `outboard.node`).
+    rel_wrap = rf.count('wrapping_')
+    dev_wrap = df.count('wrapping_')
+    assert dev_wrap == 0 and rel_wrap == 31, f'unexpected wrapping op counts dev={dev_wrap} rel={rel_wrap}'
+    # Check the sole XOF subtraction explicitly, including the integer width.
+    assert rf.count('let len1 ← lift (Std.U64.wrapping_sub len i2)') == 1
+    # Release recomputes a few temporaries in `write_hash_text` and
+    # `outboard.node`. Only coalesce these exact instruction sequences.
     rf_cse = rf.replace(
         '  let i2 ← lift (Std.Usize.wrapping_mul 2#usize take)\n'
         '  let s3 ←\n'
@@ -409,30 +467,75 @@ def check_profile_delta(dev_dir: Path, rel_dir: Path) -> dict:
         '      let a ← outboard.value cvs below i1\n'
         '      let s ← lift (Array.to_slice a)\n'
         '      let out1 ← alloc.vec.Vec.extend_from_slice core.clone.CloneU8 out s\n'
+        '      let i3 ← i1 + 1#usize\n'
         '      let a1 ← outboard.value cvs below i3\n'
         '      let s1 ← lift (Array.to_slice a1)\n'
         '      let out2 ← alloc.vec.Vec.extend_from_slice core.clone.CloneU8 out1 s1\n'
         '      let out3 ← outboard.node cvs layers i i1 out2\n'
+        '      let i4 ← i1 + 1#usize\n'
         '      outboard.node cvs layers i i4 out3\n',
     )
-    dn = [l for l in norm_funs(df) if l not in ('ARITH', 'THEN')]
-    rn = [l for l in norm_funs(rf_cse) if l not in ('ARITH', 'THEN')]
-    assert dn == rn, 'dev/release Funs.lean diverged outside audited wrapping arithmetic'
+    assert norm_funs(df) == norm_funs(rf_cse), 'dev/release Funs.lean diverged outside audited arithmetic'
     return {
         'types_identical': True,
         'dev_massert': dev_massert,
         'release_massert': rel_massert,
         'dev_wrapping_ops': dev_wrap,
         'release_wrapping_ops': rel_wrap,
-        'audited_delta': 'wrapping_add/sub/mul lowering only (29 sites in release, 0 in dev)',
+        'audited_delta': f'wrapping_add/sub/mul and repeated temporaries ({rel_wrap} sites release, {dev_wrap} dev)',
     }
 
 
-def verify_profile(prof: str, target: str, out_dir: Path, src_root: Path, env: dict, aeb: Path, leanbin: Path, *, replay: bool = True, stop_after: str | None = None):
+def input_digest() -> str:
+    paths = [ROOT / n for n in ('Cargo.lock', 'Cargo.toml', 'build.rs', 'build_version.rs')]
+    paths += list((ROOT / 'src').rglob('*.rs')) + list(VER.rglob('*.lean')) + [VER / 'check.py']
+    entries = {p.relative_to(ROOT).as_posix(): sha256(p.read_bytes()).hexdigest() for p in paths if p.is_file()}
+    return sha256(json.dumps(entries, sort_keys=True).encode()).hexdigest()
+
+
+def check_llbc(path: Path, target: str, prof: str, source: Path) -> dict:
+    doc = json.loads(path.read_bytes())
+    d = doc['translated']
+    assert doc['charon_version'] == CHARON and doc['has_errors'] is False
+    assert d['preset'] == 'Aeneas' and d['crate_name'] == 'b3sum'
+    (t,) = d['target_information']
+    assert t['key'] == target and t['value']['target_pointer_size'] == 8 and t['value']['is_little_endian']
+    assert prof in ('dev', 'release')
+    assert d['runtime_checks'] == {'ub_checks': prof == 'dev', 'overflow_checks': prof == 'dev', 'contract_checks': False}
+    inputs = {}
+    for f in d['files']:
+        if f and f['crate_name'] == 'b3sum':
+            name = f['name']['Local']
+            p = source / name
+            assert p.resolve().is_relative_to(source.resolve()) and p.read_bytes() == f['contents'].encode(), name
+            inputs[name] = sha256(p.read_bytes()).hexdigest()
+    assert {'src/main.rs', 'src/output.rs', 'src/check.rs', 'src/args.rs', 'src/outboard.rs', 'src/win_glob.rs'} <= inputs.keys()
+    return inputs
+
+
+def bind_funs(raw: str) -> str:
+    """Insert one external parameter and qualify two shadowed names. No body edits."""
+    marker = f'namespace {NS}\n'
+    extra = 'variable [rt : B3sumRuntime]\n'
+    assert raw.count(marker) == 1 and extra not in raw
+    text = raw.replace(marker, marker + extra)
+    # The generated parameter `output` shadows the module in these calls.
+    ident = 'output.for_each_output_block_loop'
+    qualified = NS + '.' + ident
+    assert qualified not in raw
+    for indent in (6, 2):
+        lead = '\n' + ' ' * indent
+        assert text.count(lead + ident) == 1
+        text = text.replace(lead + ident, lead + qualified)
+    assert text.replace(qualified, ident).replace(extra, '') == raw
+    return text
+
+
+def verify_profile(prof: str, target: str, out_dir: Path, src_root: Path, env: dict, aeb: Path, leanbin: Path, *, stop_after: str | None = None):
     w = out_dir / prof
-    shutil.rmtree(w, ignore_errors=True)
+    w.mkdir(parents=True)
     for d in ('raw', 'gen/B3sum', 'obj/B3sum', 'obj/spec'):
-        (w / d).mkdir(parents=True, exist_ok=True)
+        (w / d).mkdir(parents=True)
     target_dir = out_dir / 'cargo-target'
     c_env = dict(env, CARGO_TARGET_DIR=str(target_dir))
     charon_cmd = [
@@ -447,28 +550,21 @@ def verify_profile(prof: str, target: str, out_dir: Path, src_root: Path, env: d
     if prof == 'release':
         charon_cmd.append('--release')
     run(charon_cmd, cwd=src_root, env=c_env, out=w / 'charon.log', timeout=180)
+    inputs = check_llbc(w / 'b3sum.llbc', target, prof, src_root)
 
-    run([
+    translated = run([
         'aeneas', '-backend', 'lean', '-namespace', NS, '-split-files',
         '-no-progress-bar', '-emit-json', '-max-heartbeats', '8000000',
         '-max-recdepth', '16000', '-print-error-emitters', '-filter-trait-methods',
         '-dest', str(w / 'raw'), str(w / 'b3sum.llbc'),
     ], cwd=src_root, env=c_env, out=w / 'aeneas.log', timeout=120)
 
+    assert 'partial file' not in translated and '[Error' not in re.sub(r'\033\[[0-9;]*m', '', translated)
     shutil.copy2(VER / 'B3sum' / 'TypesExternal.lean', w / 'gen' / 'B3sum' / 'TypesExternal.lean')
     shutil.copy2(VER / 'B3sum' / 'FunsExternal.lean', w / 'gen' / 'B3sum' / 'FunsExternal.lean')
 
-    types_src = (w / 'raw' / 'Types.lean').read_text()
-    types_src = types_src.replace('public import TypesExternal', 'public import B3sum.TypesExternal')
-    (w / 'gen' / 'B3sum' / 'Types.lean').write_text(types_src)
-
-    funs_src = (w / 'raw' / 'Funs.lean').read_text()
-    funs_src = funs_src.replace('public import Types', 'public import B3sum.Types')
-    funs_src = funs_src.replace('public import FunsExternal', 'public import B3sum.FunsExternal')
-    marker = f'namespace {NS}\n'
-    assert marker in funs_src, f'missing `{marker.strip()}` in generated Funs.lean'
-    funs_src = funs_src.replace(marker, marker + 'variable [rt : B3sumRuntime]\n', 1)
-    (w / 'gen' / 'B3sum' / 'Funs.lean').write_text(funs_src)
+    shutil.copy2(w / 'raw/Types.lean', w / 'gen/B3sum/Types.lean')
+    (w / 'gen/B3sum/Funs.lean').write_text(bind_funs((w / 'raw/Funs.lean').read_text()))
 
     libs = [str(w / 'obj'), str(aeb / '.lake/build/lib/lean')]
     for pkg in sorted((aeb / '.lake/packages').iterdir()):
@@ -482,7 +578,7 @@ def verify_profile(prof: str, target: str, out_dir: Path, src_root: Path, env: d
             str(leanbin / 'lean'), '-s', '192000', '-R', str(root),
             '-Dweak.linter.concreteInstances=false', '-DwarningAsError=true',
             '-o', str(obj), str(src),
-        ], env=l_env, out=log, timeout=120)
+        ], env=l_env, out=log, timeout=120, module=src.relative_to(root).with_suffix('').as_posix())
 
     compile_lean(VER / 'spec' / 'Blake3.lean', w / 'obj' / 'Blake3.olean', w / 'Blake3.log', root=VER / 'spec')
     compile_lean(VER / 'Checked.lean', w / 'obj' / 'Checked.olean', w / 'Checked.log', root=VER)
@@ -504,13 +600,14 @@ def verify_profile(prof: str, target: str, out_dir: Path, src_root: Path, env: d
     rec = {
         'profile': prof,
         'target': target,
+        'inputs': inputs,
         'claims': len(CLAIMS),
         'axioms': axioms,
         'funs_sha256': sha256((w / 'gen' / 'B3sum' / 'Funs.lean').read_bytes()).hexdigest(),
         'types_sha256': sha256((w / 'gen' / 'B3sum' / 'Types.lean').read_bytes()).hexdigest(),
     }
 
-    if replay:
+    if stop_after is None:
         ndjson = w / 'proof.ndjson'
         with ndjson.open('wb') as fh:
             p = subprocess.run(
@@ -527,30 +624,28 @@ def verify_profile(prof: str, target: str, out_dir: Path, src_root: Path, env: d
 
 
 def main():
-    args = sys.argv[1:]
-    target = default_target()
-    out_arg = None
-    i = 0
-    while i < len(args):
-        if args[i] == '--target':
-            target = args[i + 1]
-            i += 2
-        else:
-            out_arg = args[i]
-            i += 1
-    out_dir = Path(out_arg).resolve() if out_arg else (ROOT / 'target' / 'verify-b3sum')
-    out_dir.mkdir(parents=True, exist_ok=True)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('out_dir', type=Path, nargs='?')
+    parser.add_argument('--target', default=default_target())
+    args = parser.parse_args()
+    target = args.target
+    out_dir = fresh_dir(args.out_dir, 'b3sum-check-')
+    print(f'[b3sum-verify] artifacts: {out_dir}', flush=True)
     aeb = Path(os.environ['AEB']).resolve()
     leanbin = Path(os.environ['LEANBIN']).resolve()
     env = dict(os.environ)
     pinned(env, aeb, leanbin)
+    inputs = input_digest()
     results = {}
     for prof in ('dev', 'release'):
         print(f'[b3sum-verify] verifying {prof} ({target})...', flush=True)
-        results[prof] = verify_profile(prof, target, out_dir, ROOT, env, aeb, leanbin, replay=True)
+        results[prof] = verify_profile(prof, target, out_dir, ROOT, env, aeb, leanbin)
+    assert results['dev']['inputs'] == results['release']['inputs']
     delta = check_profile_delta(out_dir / 'dev', out_dir / 'release')
+    assert inputs == input_digest(), 'verification inputs changed during run'
     summary = {
         'target': target,
+        'input_sha256': inputs,
         'spec_sha256': SPEC_SHA256,
         'claims': len(CLAIMS),
         'definitions': len(DEFINITIONS),

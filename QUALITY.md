@@ -21,3 +21,6 @@
    - Hash-pinned Ubuntu 26.04 container (`tools/b3sum-release.toolchain`, `apt-snapshot`, `SOURCE_DATE_EPOCH=0`, `--remap-path-prefix`) builds static Linux `x86_64`/`aarch64` ELF binaries and `x86_64-pc-windows-gnu.exe` (0 non-OS DLLs), verified byte-for-byte across independent builders and checked against commit history and `.crate` contents by `tools/release_artifacts.py` (`68/68` unit tests in `tools/test_release_artifacts.py`).
 6. **Chart provenance (`tools/readme_chart.py`):**
    - Enforces that `docs/images/b3sum-epyc-1000-files.svg` matches its measured JSON and pinned `blake3-servil` version in `Cargo.toml`.
+7. **[Lean source verification](tools/verify/README.md)** (`python3 tools/verify/run.py --controls`):
+   - Checks 70 claims against fresh dev and release extractions and replays both certificates with `leanchecker`. A file error cannot turn into a positive `emit_checked_result` verdict, even without a stdout contract. Digest and XOF bytes are specified against C2SP under explicit library contracts.
+   - Separately requires 32 planted Rust faults to fail at their intended Lean proofs. A compiler/extraction failure, timeout or lint alone does not count. These checks cover selected Rust paths, not all argument parsing, file access, or the binary.

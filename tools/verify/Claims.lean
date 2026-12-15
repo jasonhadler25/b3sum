@@ -1,5 +1,5 @@
-import Dispatch
-import Output
+import Verdict
+import Buffered
 import Check
 import Order
 import Outboard
@@ -11,6 +11,7 @@ import Outboard
 #print axioms B3sumVerify.args_is_standard_32_exact
 #print axioms B3sumVerify.args_check_exact
 #print axioms B3sumVerify.args_seek_exact
+#print axioms B3sumVerify.hash_on_choice
 #print axioms B3sumVerify.hash_slice_32_c2sp
 #print axioms B3sumVerify.update_c2sp
 #print axioms B3sumVerify.streaming_update_split_c2sp
@@ -28,6 +29,25 @@ import Outboard
 #print axioms B3sumVerify.outbuf_write_bytes_oversized_direct_err_poisons
 #print axioms B3sumVerify.outbuf_finish_line_exact
 #print axioms B3sumVerify.write_hash_text_c2sp
+#print axioms B3sumVerify.report_verdict
+#print axioms B3sumVerify.report_error_never_true
+#print axioms B3sumVerify.report_true_iff
+#print axioms B3sumVerify.quiet_accept_exact
+#print axioms B3sumVerify.hash_report_c2sp
+#print axioms B3sumVerify.xof_digest
+#print axioms B3sumVerify.xof_length
+#print axioms B3sumVerify.xof_prefix
+#print axioms B3sumVerify.window_split
+#print axioms B3sumVerify.reader_consistent
+#print axioms B3sumVerify.chunks_flatten
+#print axioms B3sumVerify.chunk_sizes
+#print axioms B3sumVerify.emit_step
+#print axioms B3sumVerify.emit_zero
+#print axioms B3sumVerify.emit_blocks_exact
+#print axioms B3sumVerify.emit_blocks_c2sp
+#print axioms B3sumVerify.emit_blocks_error
+#print axioms B3sumVerify.emit_buffered_c2sp
+#print axioms B3sumVerify.emit_poisoned
 #print axioms B3sumVerify.hex_half_byte_exact
 #print axioms B3sumVerify.check_is_stdin_role_exact
 #print axioms B3sumVerify.parsed_check_line_display_escaped

@@ -20,9 +20,10 @@ abbrev core.num.niche_types.NonZeroUsizeInner := Unit
 structure core.num.nonzero.NonZero (T : Type _) (_Inner : Type _) where
   val : T
 
-/-- Model of `std::path::PathBuf` and `std::path::Path`. -/
+/-- Model of `std::path::PathBuf`, `std::path::Path`, and `std::ffi::OsStr`. -/
 abbrev std.path.PathBuf := String
 abbrev std.path.Path := String
+abbrev std.ffi.os_str.OsStr := Slice U8
 
 /-- Model of `blake3_servil_core::Hash`: exact 32-byte digest array. -/
 abbrev blake3_servil_core.Hash := Std.Array U8 32#usize

@@ -100,4 +100,36 @@ theorem streaming_update_split_c2sp [rt : B3sumRuntime]
   simp only [blake3_servil.wrappers.Hasher.new, hb.hasher_new_exact, bind_ok,
              update_c2sp hb hh, List.nil_append, blake3_servil.wrappers.Hasher.finalize, hd_ok]
 
+/-- **Theorem (`B3sumVerify.args_is_standard_32_exact`):** `Args::is_standard_32`
+    returns `true` iff `command` is `Hash` with `seek = 0 ∧ length ≤ 32`, OR `Check`, OR `Outboard`. -/
+theorem args_is_standard_32_exact (a : Args) :
+    Args.is_standard_32 a = ok (match a.command with
+      | .Hash length seek _ => decide (seek = 0#u64) && decide (length.val ≤ 32)
+      | .Check _ => true
+      | .Outboard _ _ => true) := by
+  have hcast : (UScalar.cast .U64 32#usize).val = 32 := by
+    rw [UScalar.cast_val_eq, UScalarTy.U64_numBits_eq]; decide
+  cases hc : a.command with
+  | Hash length seek fmt =>
+    simp only [Args.is_standard_32, hc, blake3_servil_core.OUT_LEN, Std.lift, bind_ok]
+    by_cases hs : seek = 0#u64
+    · simp only [hs, ↓reduceIte, decide_true, Bool.true_and]
+      congr 1; apply decide_eq_decide.mpr
+      rw [UScalar.le_equiv, hcast]
+    · simp only [hs, ↓reduceIte, decide_false, Bool.false_and]
+  | Check q => simp only [Args.is_standard_32, hc]
+  | Outboard dir p => simp only [Args.is_standard_32, hc]
+
+/-- **Theorem (`B3sumVerify.args_check_exact`):** `Args::check` returns `true`
+    iff `command` is `Command::Check`. -/
+theorem args_check_exact (a : Args) :
+    Args.check a = ok (match a.command with | .Check _ => true | _ => false) := by
+  cases hc : a.command <;> simp only [Args.check, hc]
+
+/-- **Theorem (`B3sumVerify.args_seek_exact`):** `Args::seek` returns the
+    configured XOF byte offset in `Hash` mode and `0` in `Check` / `Outboard` modes. -/
+theorem args_seek_exact (a : Args) :
+    Args.seek a = ok (match a.command with | .Hash _ seek _ => seek | _ => 0#u64) := by
+  cases hc : a.command <;> simp only [Args.seek, hc]
+
 end B3sumVerify

@@ -111,6 +111,29 @@ def core.ops.range.RangeInclusive.contains
     let hi ← inst2.le item r.«end»
     ok (lo && hi)
 
+def core.option.Option.unwrap_or_else
+    {T : Type _} {F : Type _}
+    (fnInst : core.ops.function.FnOnce F Unit T)
+    (o : Option T) (f : F) : Result T :=
+  match o with
+  | some x => ok x
+  | none => fnInst.call_once f ()
+
+def core.option.Option.as_deref
+    {T : Type _} {Target : Type _}
+    (derefInst : core.ops.deref.Deref T Target)
+    (o : Option T) : Result (Option Target) :=
+  match o with
+  | none => ok none
+  | some x => do let y ← derefInst.deref x; ok (some y)
+
+def std.ffi.os_str.OsStr.as_encoded_bytes (s : std.ffi.os_str.OsStr) : Result (Slice U8) :=
+  ok s
+
+def std.path.PathBuf.Insts.CoreOpsDerefDerefPath.deref (p : std.path.PathBuf) :
+    Result std.path.Path :=
+  ok p
+
 def core.result.Result.is_err {T : Type _} {E : Type _} (r : core.result.Result T E) : Result Bool :=
   match r with
   | .Ok _ => ok false
@@ -145,6 +168,12 @@ def stringToSlice (s : String) : Result (Slice U8) :=
 
 def alloc.string.String.Insts.CoreBorrowBorrowStr.borrow (s : String) : Result Str :=
   stringToSlice s
+
+def std.path.Path.to_str (p : std.path.Path) : Result (Option Str) :=
+  let bs := p.toUTF8.data.toList.map fun b => (⟨b.toBitVec⟩ : U8)
+  if h : bs.length ≤ Usize.max then
+    ok (some (.from bs h))
+  else fail .panic
 
 def Str.Insts.AllocBorrowToOwnedString.to_owned (s : Str) : Result String :=
   ok (String.fromUTF8! ⟨(s.val.map fun b => UInt8.ofBitVec b.bv).toArray⟩)

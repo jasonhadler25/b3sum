@@ -260,4 +260,52 @@ theorem end_to_end_hash_and_check_c2sp [rt : B3sumRuntime]
     refine ⟨false, out', ?_, by simp [hbytes_ne]⟩
     rw [hfound_ok, bind_ok]; exact hmis
 
+/-- **Theorem (`B3sumVerify.check_is_stdin_role_exact`):** `check::is_stdin_role`
+    returns `true` iff the input role is `StdinDash` or `StdinStreamAlias`,
+    and `false` for `Path`. -/
+theorem check_is_stdin_role_exact (role : file_end.InputRole) :
+    check.is_stdin_role role = ok (match role with
+      | .StdinDash => true
+      | .StdinStreamAlias => true
+      | .Path => false) := by
+  cases role <;> rfl
+
+/-- **Theorem (`B3sumVerify.parsed_check_line_display_escaped`):** When
+    `escaped_display = some s`, `ParsedCheckLine::display_str` returns `stringToSlice s`. -/
+theorem parsed_check_line_display_escaped (p : check.ParsedCheckLine) (s : String)
+    (hesc : p.escaped_display = some s) (hfit : s.toUTF8.size ≤ Usize.max) :
+    ∃ sl : Str, check.ParsedCheckLine.display_str p = ok sl ∧
+      sl.val = s.toUTF8.data.toList.map u8of := by
+  have hlen : (s.toUTF8.data.toList.map fun b => (⟨b.toBitVec⟩ : U8)).length ≤ Usize.max := by
+    rw [List.length_map]; exact hfit
+  let sl : Str := Slice.from (s.toUTF8.data.toList.map fun b => (⟨b.toBitVec⟩ : U8)) hlen
+  have hs : stringToSlice s = ok sl := by
+    unfold stringToSlice; rw [dite_eq_left hlen]
+    rfl
+  refine ⟨sl, ?_, Slice.from_val _ _⟩
+  simp only [check.ParsedCheckLine.display_str, hesc, core.option.Option.as_deref,
+             alloc.string.String.Insts.CoreOpsDerefDerefStr.deref, hs, bind_ok,
+             core.option.Option.unwrap_or_else]
+
+/-- **Theorem (`B3sumVerify.parsed_check_line_display_plain`):** When
+    `escaped_display = none`, `ParsedCheckLine::display_str` returns `stringToSlice p.file_path`. -/
+theorem parsed_check_line_display_plain (p : check.ParsedCheckLine)
+    (hnone : p.escaped_display = none) (hfit : p.file_path.toUTF8.size ≤ Usize.max) :
+    ∃ sl : Str, check.ParsedCheckLine.display_str p = ok sl ∧
+      sl.val = p.file_path.toUTF8.data.toList.map u8of := by
+  have hlen : (p.file_path.toUTF8.data.toList.map fun b => (⟨b.toBitVec⟩ : U8)).length ≤ Usize.max := by
+    rw [List.length_map]; exact hfit
+  let sl : Str := Slice.from (p.file_path.toUTF8.data.toList.map fun b => (⟨b.toBitVec⟩ : U8)) hlen
+  have hs : stringToSlice p.file_path = ok sl := by
+    unfold stringToSlice; rw [dite_eq_left hlen]
+    rfl
+  have hts : std.path.Path.to_str p.file_path = ok (some sl) := by
+    unfold std.path.Path.to_str; rw [dite_eq_left hlen]
+  refine ⟨sl, ?_, Slice.from_val _ _⟩
+  simp only [check.ParsedCheckLine.display_str, hnone, core.option.Option.as_deref,
+             core.option.Option.unwrap_or_else,
+             check.ParsedCheckLine.display_str.closure.Insts.CoreOpsFunctionFnOnceTupleShared1Str.call_once,
+             std.path.PathBuf.Insts.CoreOpsDerefDerefPath.deref, hts,
+             core.option.Option.expect, bind_ok, ofOption]
+
 end B3sumVerify

@@ -331,4 +331,168 @@ theorem write_hash_text_c2sp [rt : B3sumRuntime]
     simp only [hob'_ok, bind_ok, uncurry_apply_pair, core.result.Result.Insts.CoreOpsTry.branch]
   · rw [hob'_buf, List.map_append, hs3_eq, hs2_hex, hs_take, List.map_take]
 
+private theorem outbuf_flush_ok_at [rt : B3sumRuntime] (hh : HostContract rt)
+    (ob : output.OutBuf) (hp : ob.poisoned = false)
+    (hw : rt.write_all_stdout (alloc.vec.Vec.deref ob.buf) = ok ((alloc.vec.Vec.deref ob.buf).len, .Ok ())) :
+    ∃ ob', output.OutBuf.flush ob = ok (.Ok (), ob') ∧
+      ob'.buf.val = [] ∧ ob'.poisoned = false ∧
+      ob'.flush_each_line = ob.flush_each_line ∧
+      ob'.wrote_any = (decide (0 < ob.buf.val.length) || ob.wrote_any) := by
+  have hcp := (hh.check_poison_exact ob).1 hp
+  by_cases hemp : ob.buf.val.length = 0
+  · have his : alloc.vec.Vec.is_empty ob.buf = ok true := by
+      simp [alloc.vec.Vec.is_empty, alloc.vec.Vec.length, hemp]
+    have hnil : ob.buf.val = [] := List.eq_nil_of_length_eq_zero hemp
+    refine ⟨ob, ?_, hnil, hp, rfl, by simp [hemp]⟩
+    simp only [output.OutBuf.flush, output.OutBuf.check_poison, hcp, bind_ok,
+               core.result.Result.Insts.CoreOpsTry.branch, his, ↓reduceIte]
+  · have his : alloc.vec.Vec.is_empty ob.buf = ok false := by
+      simp [alloc.vec.Vec.is_empty, alloc.vec.Vec.length, hemp]
+    have hpos : (alloc.vec.Vec.deref ob.buf).len > 0#usize :=
+      (UScalar.lt_equiv ..).mpr (by rw [lit, Slice.len_val]; simp [alloc.vec.Vec.deref]; omega)
+    refine ⟨{ ob with buf := alloc.vec.Vec.new U8, wrote_any := true }, ?_, rfl, hp, rfl,
+            by simp [show 0 < ob.buf.val.length by omega]⟩
+    simp only [output.OutBuf.flush, output.OutBuf.check_poison, hcp, bind_ok,
+               core.result.Result.Insts.CoreOpsTry.branch, his, Bool.false_eq_true, ↓reduceIte,
+               output.write_all_stdout, hw, uncurry_apply_pair, hpos, alloc.vec.Vec.clear]
+
+/-- **Theorem (`B3sumVerify.outbuf_write_bytes_flush_and_buffer`):** When an unpoisoned
+    `OutBuf` overflows `OUT_BUF_CAP` (`buf.len + data.len > 32768`) with `data.len < 32768`,
+    and stdout flush succeeds, `OutBuf::write_bytes` flushes the existing buffer first and
+    stores `data` as the new buffered prefix (`buf'.val = data.val`, `poisoned = false`). -/
+theorem outbuf_write_bytes_flush_and_buffer [rt : B3sumRuntime] (hh : HostContract rt)
+    (ob : output.OutBuf) (hp : ob.poisoned = false) (data : S U8)
+    (hover : 32768 < ob.buf.val.length + data.val.length)
+    (hsmall : data.val.length < 32768)
+    (hfit_sum : ob.buf.val.length + data.val.length ≤ UScalar.max .Usize)
+    (hw : rt.write_all_stdout (alloc.vec.Vec.deref ob.buf) = ok ((alloc.vec.Vec.deref ob.buf).len, .Ok ())) :
+    ∃ ob', output.OutBuf.write_bytes ob data = ok (.Ok (), ob') ∧
+      ob'.buf.val = data.val ∧ ob'.poisoned = false ∧
+      ob'.flush_each_line = ob.flush_each_line ∧
+      ob'.wrote_any = true := by
+  have hcp := (hh.check_poison_exact ob).1 hp
+  obtain ⟨cap, hcap_ok, hcap_v⟩ := out_buf_cap_val
+  have hlen1 : ob.buf.len.val = ob.buf.val.length := rfl
+  have hlen2 : data.len.val = data.val.length := Slice.len_val data
+  obtain ⟨sum, hsum_ok, hsum_v⟩ := Checked.succeeds (UScalar.add_spec (x := ob.buf.len) (y := data.len)
+    (by rw [hlen1, hlen2]; exact hfit_sum))
+  have hsum_w : Std.lift (Std.Usize.wrapping_add ob.buf.len data.len) = ok sum :=
+    congrArg ok (wrapAdd _ _ _ hsum_v)
+  have hgt : sum > cap := (UScalar.lt_equiv ..).mpr (by rw [hcap_v, hsum_v, hlen1, hlen2]; omega)
+  have hnot_ge : ¬ (data.len ≥ cap) := by
+    intro hge; have := (UScalar.le_equiv ..).mp hge; rw [hcap_v, hlen2] at this; omega
+  obtain ⟨ob1, hfl_ok, hob1_buf, hob1_p, hob1_fl, hob1_wa⟩ := outbuf_flush_ok_at hh ob hp hw
+  have hbuf_pos : 0 < ob.buf.val.length := by omega
+  have hwa1 : ob1.wrote_any = true := by rw [hob1_wa]; simp [hbuf_pos]
+  obtain ⟨v', hv'_ok, hv'_val⟩ := vec_extend_from_slice_u8 ob1.buf data
+    (by rw [hob1_buf]; simp; have := usize_max_ge; omega)
+  refine ⟨{ ob1 with buf := v' }, ?_, by rw [hv'_val, hob1_buf, List.nil_append], hob1_p, hob1_fl, hwa1⟩
+  simp only [output.OutBuf.write_bytes, output.OutBuf.check_poison, hcp, bind_ok,
+             core.result.Result.Insts.CoreOpsTry.branch,
+             And.intro hsum_ok hsum_w, hcap_ok, hgt, ↓reduceIte, hfl_ok, uncurry_apply_pair,
+             hnot_ge, hv'_ok]
+
+/-- **Theorem (`B3sumVerify.outbuf_write_bytes_flush_err_poisons`):** When an unpoisoned
+    `OutBuf` overflows `OUT_BUF_CAP` and the pre-append `flush` fails with an I/O error `e`,
+    `OutBuf::write_bytes` clears `buf`, latches `poisoned = true`, records any partial
+    write in `wrote_any`, and returns `Err e`. -/
+theorem outbuf_write_bytes_flush_err_poisons [rt : B3sumRuntime] (hh : HostContract rt)
+    (ob : output.OutBuf) (hp : ob.poisoned = false) (data : S U8)
+    (hover : 32768 < ob.buf.val.length + data.val.length)
+    (hne : 0 < ob.buf.val.length)
+    (hfit_sum : ob.buf.val.length + data.val.length ≤ UScalar.max .Usize)
+    (w : Usize) (e : core.io.error.Error)
+    (hw : rt.write_all_stdout (alloc.vec.Vec.deref ob.buf) = ok (w, .Err e)) :
+    ∃ ob', output.OutBuf.write_bytes ob data = ok (.Err e, ob') ∧
+      ob'.buf.val = [] ∧ ob'.poisoned = true ∧
+      ob'.wrote_any = (if 0 < w.val then true else ob.wrote_any) := by
+  have hcp := (hh.check_poison_exact ob).1 hp
+  obtain ⟨cap, hcap_ok, hcap_v⟩ := out_buf_cap_val
+  have hlen1 : ob.buf.len.val = ob.buf.val.length := rfl
+  have hlen2 : data.len.val = data.val.length := Slice.len_val data
+  obtain ⟨sum, hsum_ok, hsum_v⟩ := Checked.succeeds (UScalar.add_spec (x := ob.buf.len) (y := data.len)
+    (by rw [hlen1, hlen2]; exact hfit_sum))
+  have hsum_w : Std.lift (Std.Usize.wrapping_add ob.buf.len data.len) = ok sum :=
+    congrArg ok (wrapAdd _ _ _ hsum_v)
+  have hgt : sum > cap := (UScalar.lt_equiv ..).mpr (by rw [hcap_v, hsum_v, hlen1, hlen2]; omega)
+  obtain ⟨ob1, hfl_ok, hob1_buf, hob1_p, hob1_wa⟩ := outbuf_flush_err_poisons hh ob hp hne w e hw
+  refine ⟨ob1, ?_, hob1_buf, hob1_p, hob1_wa⟩
+  simp only [output.OutBuf.write_bytes, output.OutBuf.check_poison, hcp,
+             core.result.Result.Insts.CoreOpsTry.branch,
+             And.intro hsum_ok hsum_w, hcap_ok, hgt, ↓reduceIte, hfl_ok, uncurry_apply_pair,
+             core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual,
+             core.convert.FromSame.from, Std.bind_tc_eq, bind_ok]
+
+/-- **Theorem (`B3sumVerify.outbuf_write_bytes_oversized_direct_ok`):** When an unpoisoned
+    `OutBuf` receives an oversized slice (`data.len ≥ 32768`) with `buf.len + data.len > 32768`,
+    and both pre-flush and direct `write_all_stdout` succeed, `OutBuf::write_bytes` writes
+    directly without buffering (`buf' = []`, `poisoned = false`, `wrote_any = true`). -/
+theorem outbuf_write_bytes_oversized_direct_ok [rt : B3sumRuntime] (hh : HostContract rt)
+    (ob : output.OutBuf) (hp : ob.poisoned = false) (data : S U8)
+    (hover : 32768 < ob.buf.val.length + data.val.length)
+    (hbig : 32768 ≤ data.val.length)
+    (hfit_sum : ob.buf.val.length + data.val.length ≤ UScalar.max .Usize)
+    (hw1 : rt.write_all_stdout (alloc.vec.Vec.deref ob.buf) = ok ((alloc.vec.Vec.deref ob.buf).len, .Ok ()))
+    (hw2 : rt.write_all_stdout data = ok (data.len, .Ok ())) :
+    ∃ ob', output.OutBuf.write_bytes ob data = ok (.Ok (), ob') ∧
+      ob'.buf.val = [] ∧ ob'.poisoned = false ∧ ob'.wrote_any = true := by
+  have hcp := (hh.check_poison_exact ob).1 hp
+  obtain ⟨cap, hcap_ok, hcap_v⟩ := out_buf_cap_val
+  have hlen1 : ob.buf.len.val = ob.buf.val.length := rfl
+  have hlen2 : data.len.val = data.val.length := Slice.len_val data
+  obtain ⟨sum, hsum_ok, hsum_v⟩ := Checked.succeeds (UScalar.add_spec (x := ob.buf.len) (y := data.len)
+    (by rw [hlen1, hlen2]; exact hfit_sum))
+  have hsum_w : Std.lift (Std.Usize.wrapping_add ob.buf.len data.len) = ok sum :=
+    congrArg ok (wrapAdd _ _ _ hsum_v)
+  have hgt : sum > cap := (UScalar.lt_equiv ..).mpr (by rw [hcap_v, hsum_v, hlen1, hlen2]; omega)
+  have hge : data.len ≥ cap := (UScalar.le_equiv ..).mpr (by rw [hcap_v, hlen2]; omega)
+  have hpos : data.len > 0#usize := (UScalar.lt_equiv ..).mpr (by rw [lit, hlen2]; omega)
+  obtain ⟨ob1, hfl_ok, hob1_buf, hob1_p, _, _⟩ := outbuf_flush_ok_at hh ob hp hw1
+  refine ⟨{ ob1 with wrote_any := true }, ?_, hob1_buf, hob1_p, rfl⟩
+  simp only [output.OutBuf.write_bytes, output.OutBuf.check_poison, hcp, bind_ok,
+             core.result.Result.Insts.CoreOpsTry.branch,
+             And.intro hsum_ok hsum_w, hcap_ok, hgt, ↓reduceIte, hfl_ok, uncurry_apply_pair,
+             hge, output.write_all_stdout, hw2, hpos, core.result.Result.is_err,
+             Bool.false_eq_true]
+
+/-- **Theorem (`B3sumVerify.outbuf_write_bytes_oversized_direct_err_poisons`):** When an
+    oversized direct write (`data.len ≥ 32768`, `buf.len + data.len > 32768`) fails with
+    `(w, Err e)`, `OutBuf::write_bytes` latches `poisoned = true`, leaves `buf` empty,
+    records `wrote_any` iff `w > 0` (or previously written), and returns `Err e`. -/
+theorem outbuf_write_bytes_oversized_direct_err_poisons [rt : B3sumRuntime] (hh : HostContract rt)
+    (ob : output.OutBuf) (hp : ob.poisoned = false) (data : S U8)
+    (hover : 32768 < ob.buf.val.length + data.val.length)
+    (hbig : 32768 ≤ data.val.length)
+    (hfit_sum : ob.buf.val.length + data.val.length ≤ UScalar.max .Usize)
+    (hw1 : rt.write_all_stdout (alloc.vec.Vec.deref ob.buf) = ok ((alloc.vec.Vec.deref ob.buf).len, .Ok ()))
+    (w : Usize) (e : core.io.error.Error)
+    (hw2 : rt.write_all_stdout data = ok (w, .Err e)) :
+    ∃ ob', output.OutBuf.write_bytes ob data = ok (.Err e, ob') ∧
+      ob'.buf.val = [] ∧ ob'.poisoned = true ∧
+      ob'.wrote_any = (if 0 < w.val then true else if 0 < ob.buf.val.length then true else ob.wrote_any) := by
+  have hcp := (hh.check_poison_exact ob).1 hp
+  obtain ⟨cap, hcap_ok, hcap_v⟩ := out_buf_cap_val
+  have hlen1 : ob.buf.len.val = ob.buf.val.length := rfl
+  have hlen2 : data.len.val = data.val.length := Slice.len_val data
+  obtain ⟨sum, hsum_ok, hsum_v⟩ := Checked.succeeds (UScalar.add_spec (x := ob.buf.len) (y := data.len)
+    (by rw [hlen1, hlen2]; exact hfit_sum))
+  have hsum_w : Std.lift (Std.Usize.wrapping_add ob.buf.len data.len) = ok sum :=
+    congrArg ok (wrapAdd _ _ _ hsum_v)
+  have hgt : sum > cap := (UScalar.lt_equiv ..).mpr (by rw [hcap_v, hsum_v, hlen1, hlen2]; omega)
+  have hge : data.len ≥ cap := (UScalar.le_equiv ..).mpr (by rw [hcap_v, hlen2]; omega)
+  have hgt_iff : (w > 0#usize) ↔ 0 < w.val := by
+    change (0#usize < w) ↔ 0 < w.val; rw [UScalar.lt_equiv, lit]
+  obtain ⟨ob1, hfl_ok, hob1_buf, _, _, hob1_wa⟩ := outbuf_flush_ok_at hh ob hp hw1
+  refine ⟨{ ob1 with wrote_any := if 0 < w.val then true else ob1.wrote_any, poisoned := true },
+          ?_, hob1_buf, rfl, ?_⟩
+  · simp only [output.OutBuf.write_bytes, output.OutBuf.check_poison, hcp, bind_ok,
+               core.result.Result.Insts.CoreOpsTry.branch,
+               And.intro hsum_ok hsum_w, hcap_ok, hgt, ↓reduceIte, hfl_ok, uncurry_apply_pair,
+               hge, output.write_all_stdout, hw2, hgt_iff, core.result.Result.is_err]
+    split <;> simp only [bind_ok]
+  · dsimp only; rw [hob1_wa]
+    by_cases h1 : 0 < w.val
+    · simp [h1]
+    · by_cases h2 : 0 < ob.buf.val.length <;> simp [h1, h2]
+
 end B3sumVerify

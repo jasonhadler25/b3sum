@@ -1,4 +1,3 @@
-import Contract
 import Dispatch
 import Output
 import Check
@@ -9,6 +8,9 @@ import Outboard
 #print axioms B3sumVerify.args_output_format_exact
 #print axioms B3sumVerify.args_len_exact
 #print axioms B3sumVerify.args_quiet_exact
+#print axioms B3sumVerify.args_is_standard_32_exact
+#print axioms B3sumVerify.args_check_exact
+#print axioms B3sumVerify.args_seek_exact
 #print axioms B3sumVerify.hash_slice_32_c2sp
 #print axioms B3sumVerify.update_c2sp
 #print axioms B3sumVerify.streaming_update_split_c2sp
@@ -20,9 +22,16 @@ import Outboard
 #print axioms B3sumVerify.outbuf_flush_ok
 #print axioms B3sumVerify.outbuf_flush_err_poisons
 #print axioms B3sumVerify.outbuf_write_bytes_buffered
+#print axioms B3sumVerify.outbuf_write_bytes_flush_and_buffer
+#print axioms B3sumVerify.outbuf_write_bytes_flush_err_poisons
+#print axioms B3sumVerify.outbuf_write_bytes_oversized_direct_ok
+#print axioms B3sumVerify.outbuf_write_bytes_oversized_direct_err_poisons
 #print axioms B3sumVerify.outbuf_finish_line_exact
 #print axioms B3sumVerify.write_hash_text_c2sp
 #print axioms B3sumVerify.hex_half_byte_exact
+#print axioms B3sumVerify.check_is_stdin_role_exact
+#print axioms B3sumVerify.parsed_check_line_display_escaped
+#print axioms B3sumVerify.parsed_check_line_display_plain
 #print axioms B3sumVerify.emit_checked_result_match_quiet
 #print axioms B3sumVerify.emit_checked_result_match_verbose
 #print axioms B3sumVerify.emit_checked_result_mismatch
@@ -31,7 +40,13 @@ import Outboard
 #print axioms B3sumVerify.ordered_collector_drain_ordered
 #print axioms B3sumVerify.ordered_collector_insert_and_drain_exact
 #print axioms B3sumVerify.ordered_collector_stops_on_false
+#print axioms B3sumVerify.ordered_collector_finish_ok
+#print axioms B3sumVerify.ordered_collector_finish_incomplete_panics
 #print axioms B3sumVerify.args_reject_duplicate_exact
+#print axioms B3sumVerify.args_is_option_like_exact
+#print axioms B3sumVerify.win_glob_is_ws_exact
+#print axioms B3sumVerify.win_glob_fold_ascii_u16_exact
+#print axioms B3sumVerify.win_glob_fold_ascii_u16_idempotent
 #print axioms B3sumVerify.outboard_value_whole
 #print axioms B3sumVerify.outboard_value_last
 #print axioms B3sumVerify.bao_preorder_length

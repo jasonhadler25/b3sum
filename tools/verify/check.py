@@ -1,7 +1,9 @@
-"""Extract unmodified b3sum with Charon and Aeneas, prove the 34 Lean claims
+"""Extract unmodified b3sum with Charon and Aeneas, prove all 50 Lean claims
 against C2SP Blake3.lean (including Bao-tree pre-order Merkle outboard
-construction), and replay the exported proof certificate with leanchecker in
-both Cargo dev and release profiles.
+construction, complete OutBuf write_bytes branches, checkfile parsing helpers,
+ordered collector finish, CLI option-like boundary, and UTF-16 helpers), and
+replay the exported proof certificate with leanchecker in both Cargo dev and
+release profiles.
 
 Run from the repository root:
     python3 tools/verify/check.py [OUTPUT_DIR]
@@ -38,15 +40,24 @@ START_FROM = (
     'crate::output::OutBuf::flush',
     'crate::output::write_hash_text',
     'crate::check::hex_half_byte',
+    'crate::check::is_stdin_role',
+    'crate::check::ParsedCheckLine::display_str',
     'crate::check::emit_checked_result',
     'crate::hash_slice_32',
     'crate::update',
+    'crate::Args::is_standard_32',
+    'crate::Args::check',
     'crate::Args::output_format',
     'crate::Args::len',
+    'crate::Args::seek',
     'crate::Args::quiet',
     'crate::OrderedCollector::new',
     'crate::OrderedCollector::insert_and_drain',
+    'crate::OrderedCollector::finish',
     'crate::args::reject_duplicate',
+    'crate::args::is_option_like',
+    'crate::win_glob::is_ws',
+    'crate::win_glob::fold_ascii_u16',
     'crate::outboard::value',
     'crate::outboard::node',
     'crate::outboard::finish_tree',
@@ -74,6 +85,9 @@ CLAIMS = (
     'B3sumVerify.args_output_format_exact',
     'B3sumVerify.args_len_exact',
     'B3sumVerify.args_quiet_exact',
+    'B3sumVerify.args_is_standard_32_exact',
+    'B3sumVerify.args_check_exact',
+    'B3sumVerify.args_seek_exact',
     'B3sumVerify.hash_slice_32_c2sp',
     'B3sumVerify.update_c2sp',
     'B3sumVerify.streaming_update_split_c2sp',
@@ -85,9 +99,16 @@ CLAIMS = (
     'B3sumVerify.outbuf_flush_ok',
     'B3sumVerify.outbuf_flush_err_poisons',
     'B3sumVerify.outbuf_write_bytes_buffered',
+    'B3sumVerify.outbuf_write_bytes_flush_and_buffer',
+    'B3sumVerify.outbuf_write_bytes_flush_err_poisons',
+    'B3sumVerify.outbuf_write_bytes_oversized_direct_ok',
+    'B3sumVerify.outbuf_write_bytes_oversized_direct_err_poisons',
     'B3sumVerify.outbuf_finish_line_exact',
     'B3sumVerify.write_hash_text_c2sp',
     'B3sumVerify.hex_half_byte_exact',
+    'B3sumVerify.check_is_stdin_role_exact',
+    'B3sumVerify.parsed_check_line_display_escaped',
+    'B3sumVerify.parsed_check_line_display_plain',
     'B3sumVerify.emit_checked_result_match_quiet',
     'B3sumVerify.emit_checked_result_match_verbose',
     'B3sumVerify.emit_checked_result_mismatch',
@@ -96,7 +117,13 @@ CLAIMS = (
     'B3sumVerify.ordered_collector_drain_ordered',
     'B3sumVerify.ordered_collector_insert_and_drain_exact',
     'B3sumVerify.ordered_collector_stops_on_false',
+    'B3sumVerify.ordered_collector_finish_ok',
+    'B3sumVerify.ordered_collector_finish_incomplete_panics',
     'B3sumVerify.args_reject_duplicate_exact',
+    'B3sumVerify.args_is_option_like_exact',
+    'B3sumVerify.win_glob_is_ws_exact',
+    'B3sumVerify.win_glob_fold_ascii_u16_exact',
+    'B3sumVerify.win_glob_fold_ascii_u16_idempotent',
     'B3sumVerify.outboard_value_whole',
     'B3sumVerify.outboard_value_last',
     'B3sumVerify.bao_preorder_length',
@@ -107,8 +134,11 @@ CLAIMS = (
 )
 
 DEFINITIONS = (
+    'b3sum_api.Args.is_standard_32',
+    'b3sum_api.Args.check',
     'b3sum_api.Args.output_format',
     'b3sum_api.Args.len',
+    'b3sum_api.Args.seek',
     'b3sum_api.Args.quiet',
     'b3sum_api.hash_slice_32',
     'b3sum_api.update',
@@ -122,11 +152,17 @@ DEFINITIONS = (
     'b3sum_api.output.OUT_BUF_CAP',
     'b3sum_api.output.write_hash_text',
     'b3sum_api.check.hex_half_byte',
+    'b3sum_api.check.is_stdin_role',
+    'b3sum_api.check.ParsedCheckLine.display_str',
     'b3sum_api.check.emit_checked_result',
     'b3sum_api.OrderedCollector.insert_and_drain',
     'b3sum_api.OrderedCollector.insert_and_drain_loop',
     'b3sum_api.OrderedCollector.insert_and_drain_loop.body',
+    'b3sum_api.OrderedCollector.finish',
     'b3sum_api.args.reject_duplicate',
+    'b3sum_api.args.is_option_like',
+    'b3sum_api.win_glob.is_ws',
+    'b3sum_api.win_glob.fold_ascii_u16',
     'b3sum_api.outboard.value',
     'b3sum_api.outboard.node',
     'b3sum_api.outboard.finish_tree',
@@ -230,6 +266,18 @@ open Aeneas Aeneas.Std Result b3sum_api B3sumVerify
           out'.val.map byte = out.val.map byte ++ baoPreOrder (thKey th) (thFlags th) leaves ∧
           out'.val.length = out.val.length + 64 * whole_groups.val ∧
           h.val.map byte = merkleRoot (thKey th) (thFlags th) leaves)
+#check (args_is_option_like_exact :
+    ∀ (val : std.ffi.os_str.OsStr),
+      args.is_option_like val =
+        ok (if h : 1 < val.val.length then decide (val.val[0]'(by omega) = 45#u8) else false))
+#check (ordered_collector_finish_incomplete_panics :
+    ∀ {T : Type} (c : OrderedCollector T) (ctx : Str),
+      c.stopped = false → c.emitted.val ≠ c.results.val.length →
+      OrderedCollector.finish c ctx = fail .panic)
+#check (win_glob_fold_ascii_u16_exact :
+    ∀ (u : U16),
+      ∃ r : U16, win_glob.fold_ascii_u16 u = ok r ∧
+        r.val = (if 65 ≤ u.val ∧ u.val ≤ 90 then u.val + 32 else u.val))
 """
 
 def default_target() -> str:
@@ -300,6 +348,8 @@ def norm_funs(text: str) -> list[str]:
             out.append('ARITH')
         elif re.match(r'^let [a-z_][a-z0-9_]* ← [a-z0-9#_.]+ [\+\-\*] [a-z0-9#_.]+$', s):
             out.append('ARITH')
+        elif s in ('then u + 32#u16', 'then ok (Std.U16.wrapping_add u 32#u16)'):
+            out.append('ARITH')
         elif s == 'then' or s.startswith('then let '):
             out.append('THEN')
         else:
@@ -318,7 +368,7 @@ def check_profile_delta(dev_dir: Path, rel_dir: Path) -> dict:
     assert dev_massert == 0 and rel_massert == 0, f'unexpected massert counts dev={dev_massert} rel={rel_massert}'
     rel_wrap = sum(rf.count(w) for w in ('wrapping_add', 'wrapping_sub', 'wrapping_mul'))
     dev_wrap = sum(df.count(w) for w in ('wrapping_add', 'wrapping_sub', 'wrapping_mul'))
-    assert dev_wrap == 0 and rel_wrap == 29, f'unexpected wrapping op counts dev={dev_wrap} rel={rel_wrap}'
+    assert dev_wrap == 0 and rel_wrap == 30, f'unexpected wrapping op counts dev={dev_wrap} rel={rel_wrap}'
     # Strip wrapping arithmetic lines vs checked arithmetic lines and ensure every other
     # function body line matches (modulo release's un-CSE'd index temporaries in
     # `write_hash_text` and `outboard.node`).

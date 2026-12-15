@@ -3,8 +3,8 @@
 
 Used identically by normal users and GitHub Actions CI (Rule #8):
 
-    python3 tools/verify/run.py                 # verify all 34 claims on dev + release + leanchecker
-    python3 tools/verify/run.py --controls      # also run all 17 planted semantic Rust fault controls
+    python3 tools/verify/run.py                 # verify all 50 claims on dev + release + leanchecker
+    python3 tools/verify/run.py --controls      # also run all 25 planted semantic Rust fault controls
     python3 tools/verify/run.py --bootstrap-only
 
 Downloads are verified by SHA-256 before extraction into `--toolchain-dir`
@@ -305,7 +305,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--toolchain-dir', type=Path, default=Path.home() / '.cache' / 'b3sum-lean-verify')
     parser.add_argument('--out-dir', type=Path, default=None)
     parser.add_argument('--target', type=str, default=None)
-    parser.add_argument('--controls', action='store_true', help='also run all 17 planted semantic Rust fault controls')
+    parser.add_argument('--controls', action='store_true', help='also run all 25 planted semantic Rust fault controls')
     parser.add_argument('--bootstrap-only', action='store_true')
     parser.add_argument('--use-env-tools', action='store_true', help='use already-provisioned AEB/LEANBIN/charon/aeneas from env')
     args = parser.parse_args(argv)

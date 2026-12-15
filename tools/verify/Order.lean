@@ -249,4 +249,110 @@ theorem ordered_collector_stops_on_false {T T1 T2 : Type}
   dsimp only; rw [hbody, bind_ok, bind_ok]
   rfl
 
+/-- **Theorem (`B3sumVerify.ordered_collector_finish_ok`):** `OrderedCollector::finish`
+    succeeds (`ok ()`) whenever either early cancellation (`stopped = true`) occurred or
+    every slot has been emitted (`emitted = results.len`). -/
+theorem ordered_collector_finish_ok {T : Type} (c : OrderedCollector T) (ctx : Str)
+    (hok : c.stopped = true ∨ c.emitted.val = c.results.val.length) :
+    OrderedCollector.finish c ctx = ok () := by
+  cases hst : c.stopped with
+  | true => simp only [OrderedCollector.finish, hst, ↓reduceIte]
+  | false =>
+    have heq : c.emitted = alloc.vec.Vec.len c.results := by
+      rcases hok with h | h
+      · rw [hst] at h; cases h
+      · apply UScalar.eq_of_val_eq; exact h
+    simp only [OrderedCollector.finish, hst, Bool.false_eq_true, ↓reduceIte, heq]
+
+/-- **Theorem (`B3sumVerify.ordered_collector_finish_incomplete_panics`):** Calling
+    `OrderedCollector::finish` without cancellation (`stopped = false`) when
+    `emitted ≠ results.len` fails closed with `panic`. -/
+theorem ordered_collector_finish_incomplete_panics {T : Type} (c : OrderedCollector T) (ctx : Str)
+    (hns : c.stopped = false) (hinc : c.emitted.val ≠ c.results.val.length) :
+    OrderedCollector.finish c ctx = fail .panic := by
+  have hne : c.emitted ≠ alloc.vec.Vec.len c.results := by
+    intro heq; apply hinc; exact congrArg UScalar.val heq
+  let rtArg : core.fmt.rt.Argument := ()
+  let fmtArg : core.fmt.Arguments := ()
+  have hnd : ∀ (U : Type) (inst : core.fmt.Display U) (v : U),
+      core.fmt.rt.Argument.new_display inst v = ok rtArg := fun _ _ _ => rfl
+  have han : ∀ {n m : Usize} (p : Std.Array U8 n) (a : Std.Array core.fmt.rt.Argument m),
+      core.fmt.Arguments.new p a = ok fmtArg := fun _ _ => rfl
+  simp only [OrderedCollector.finish, hns, Bool.false_eq_true, ↓reduceIte, hne, hnd, han, bind_ok]
+
+/-- **Theorem (`B3sumVerify.args_is_option_like_exact`):** `args::is_option_like`
+    returns `true` iff `val` has length `> 1` and starts with ASCII `'-'` (`45#u8`),
+    ensuring `"-"` (stdin) and `""` are never misparsed as flags. -/
+theorem args_is_option_like_exact (val : std.ffi.os_str.OsStr) :
+    args.is_option_like val =
+      ok (if h : 1 < val.val.length then decide (val.val[0]'(by omega) = 45#u8) else false) := by
+  by_cases hlen : 1 < val.val.length
+  · have hgt : val.len > 1#usize := (UScalar.lt_equiv ..).mpr (by rw [Slice.len_val, lit]; exact hlen)
+    have hidx : Slice.index_usize val 0#usize = ok (val.val[0]'(by omega)) := by
+      have h0 : val[0#usize]? = some (val.val[0]'(by omega)) := by
+        simp [Slice.getElem?_Usize_eq, List.getElem?_eq_getElem (by omega : 0 < val.val.length)]
+      simp only [Slice.index_usize, h0]
+    simp only [args.is_option_like, std.ffi.os_str.OsStr.as_encoded_bytes, bind_ok,
+               hgt, ↓reduceIte, hidx, hlen, ↓reduceDIte]
+  · have hngt : ¬ (val.len > 1#usize) := by
+      intro h; have := (UScalar.lt_equiv ..).mp h; rw [Slice.len_val, lit] at this
+      change 1 < val.val.length at this; omega
+    simp only [args.is_option_like, std.ffi.os_str.OsStr.as_encoded_bytes, bind_ok,
+               hngt, ↓reduceIte, hlen, ↓reduceDIte]
+
+/-- **Theorem (`B3sumVerify.win_glob_is_ws_exact`):** `win_glob::is_ws` returns
+    `true` iff `c` is ASCII space (`32#u16`) or horizontal tab (`9#u16`). -/
+theorem win_glob_is_ws_exact (c : U16) :
+    win_glob.is_ws c = ok (decide (c = 32#u16) || decide (c = 9#u16)) := by
+  have hf32 : core.convert.num.FromU16U8.from 32#u8 = 32#u16 := by decide
+  have hf9 : core.convert.num.FromU16U8.from 9#u8 = 9#u16 := by decide
+  simp only [win_glob.is_ws, hf32, hf9, Std.lift, bind_ok]
+  by_cases h32 : c = 32#u16
+  · simp [h32]
+  · simp [h32]
+
+/-- **Theorem (`B3sumVerify.win_glob_fold_ascii_u16_exact`):** `win_glob::fold_ascii_u16`
+    maps uppercase ASCII `'A'..='Z'` (`65..=90`) to lowercase (`+ 32`) without overflow
+    in both `dev` and `release`, and leaves all other UTF-16 code units untouched. -/
+theorem win_glob_fold_ascii_u16_exact (u : U16) :
+    ∃ r : U16, win_glob.fold_ascii_u16 u = ok r ∧
+      r.val = (if 65 ≤ u.val ∧ u.val ≤ 90 then u.val + 32 else u.val) := by
+  have hf65 : core.convert.num.FromU16U8.from 65#u8 = 65#u16 := by decide
+  have hf90 : core.convert.num.FromU16U8.from 90#u8 = 90#u16 := by decide
+  have hcond : (decide ((65#u16 : U16).val ≤ u.val) && decide (u.val ≤ (90#u16 : U16).val)) =
+      decide (65 ≤ u.val ∧ u.val ≤ 90) := by
+    by_cases h1 : 65 ≤ u.val <;> by_cases h2 : u.val ≤ 90 <;> simp [h1, h2]
+  by_cases hup : 65 ≤ u.val ∧ u.val ≤ 90
+  · have hle : u.val + (32#u16 : U16).val ≤ UScalar.max .U16 := by
+      rw [UScalar.max, UScalarTy.U16_numBits_eq, lit]; omega
+    obtain ⟨r, hr_ok, hr_v⟩ := Checked.succeeds (UScalar.add_spec (x := u) (y := 32#u16) hle)
+    have hr_w : Std.U16.wrapping_add u 32#u16 = r := wrapAdd u 32#u16 r hr_v
+    refine ⟨r, ?_, by simp [hup, hr_v]⟩
+    simp only [win_glob.fold_ascii_u16, hf65, hf90, Std.lift, bind_ok,
+               core.ops.range.RangeInclusive.new, core.ops.range.RangeInclusive.contains,
+               core.cmp.impls.PartialOrdU16.le, Bool.false_eq_true, ↓reduceIte,
+               hcond, hup, and_self, decide_true, And.intro hr_ok hr_w]
+  · refine ⟨u, ?_, by simp [hup]⟩
+    simp only [win_glob.fold_ascii_u16, hf65, hf90, Std.lift, bind_ok,
+               core.ops.range.RangeInclusive.new, core.ops.range.RangeInclusive.contains,
+               core.cmp.impls.PartialOrdU16.le, Bool.false_eq_true, ↓reduceIte,
+               hcond, hup, decide_false]
+
+/-- **Theorem (`B3sumVerify.win_glob_fold_ascii_u16_idempotent`):** `fold_ascii_u16`
+    is idempotent on all `u : U16` and leaves every UTF-16 surrogate (`0xD800..=0xDFFF`) unchanged. -/
+theorem win_glob_fold_ascii_u16_idempotent (u : U16) :
+    (do let r1 ← win_glob.fold_ascii_u16 u
+        win_glob.fold_ascii_u16 r1) = win_glob.fold_ascii_u16 u ∧
+    (0xD800 ≤ u.val → u.val ≤ 0xDFFF → win_glob.fold_ascii_u16 u = ok u) := by
+  obtain ⟨r1, hr1_ok, hr1_v⟩ := win_glob_fold_ascii_u16_exact u
+  obtain ⟨r2, hr2_ok, hr2_v⟩ := win_glob_fold_ascii_u16_exact r1
+  have hr2_eq : r2 = r1 := UScalar.eq_of_val_eq (by
+    rw [hr2_v]; split
+    · exfalso; split at hr1_v <;> omega
+    · rfl)
+  refine ⟨by rw [hr1_ok, bind_ok, hr2_ok, hr2_eq], ?_⟩
+  intro hlo hhi
+  have hr1_eq : r1 = u := UScalar.eq_of_val_eq (by rw [hr1_v]; split <;> omega)
+  rw [hr1_ok, hr1_eq]
+
 end B3sumVerify

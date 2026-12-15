@@ -43,3 +43,22 @@ structure blake3_servil.wrappers.OutputReader where
   mode : blake3_servil_core.Mode
   data : List U8
   pos : Nat
+
+/-- Value carrier for `blake3_servil_core::throughput::Cv` (32-byte CV + coordinate). -/
+structure blake3_servil_core.throughput.Cv where
+  value : Std.Array U8 32#usize
+  place : U64
+  deriving DecidableEq
+
+/-- Value carrier for `blake3_servil_core::throughput::LastCv` (right-edge CV + range). -/
+structure blake3_servil_core.throughput.LastCv where
+  value : Std.Array U8 32#usize
+  first_chunk : U64
+  len : U64
+  deriving DecidableEq
+
+/-- Value carrier for `blake3_servil_core::throughput::TreeHasher` (key words + mode flags). -/
+structure blake3_servil_core.throughput.TreeHasher where
+  key : Std.Array U32 8#usize
+  flags : U8
+  on_this_core : Bool

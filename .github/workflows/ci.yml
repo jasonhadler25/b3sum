@@ -183,7 +183,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-      - name: Run Lean 4 unit tests, dev+release C2SP proofs, leanchecker replay, and 12 planted-fault controls
+      - name: Run Lean 4 unit tests, dev+release C2SP proofs, leanchecker replay, and 17 planted-fault controls
         run: |
           python3 tools/verify/test_verify.py
           python3 tools/verify/run.py --controls

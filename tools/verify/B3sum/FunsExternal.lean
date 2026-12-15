@@ -23,6 +23,18 @@ class B3sumRuntime where
     Result (blake3_servil.wrappers.OutputReader × Slice U8)
   b3_hash_as_bytes : blake3_servil_core.Hash → Result (Std.Array U8 32#usize)
   b3_hash_eq : blake3_servil_core.Hash → blake3_servil_core.Hash → Result Bool
+  -- `blake3_servil_core::throughput` Merkle-tree boundary (used by `src/outboard.rs`):
+  b3_cv_as_bytes : blake3_servil_core.throughput.Cv → Result (Std.Array U8 32#usize)
+  b3_last_cv_as_bytes : blake3_servil_core.throughput.LastCv → Result (Std.Array U8 32#usize)
+  b3_tree_parent_cvs : blake3_servil_core.throughput.TreeHasher →
+    Slice blake3_servil_core.throughput.Cv → Slice blake3_servil_core.throughput.Cv →
+    Result (Slice blake3_servil_core.throughput.Cv)
+  b3_tree_last_parent_cv : blake3_servil_core.throughput.TreeHasher →
+    blake3_servil_core.throughput.Cv → blake3_servil_core.throughput.LastCv →
+    Result blake3_servil_core.throughput.LastCv
+  b3_tree_root_hash : blake3_servil_core.throughput.TreeHasher →
+    blake3_servil_core.throughput.Cv → blake3_servil_core.throughput.LastCv → U64 →
+    Result blake3_servil_core.Hash
   -- `b3sum` local runtime / OS / stdout boundary:
   use_pool_for : Usize → Result Bool
   write_all_stdout : Slice U8 → Result (Usize × core.result.Result Unit core.io.error.Error)
@@ -50,6 +62,11 @@ def P.Insts.CoreOpsFunctionFnOnceTupleTU.call_once
 def Usize.Insts.CoreConvertTryFromU64TryFromIntError.try_from (x : U64) :
     Result (core.result.Result Usize core.num.error.TryFromIntError) :=
   core.num.tryFromUScalar .Usize x
+
+def Shared0T.Insts.CoreFmtDisplay.fmt {T : Type _}
+    (_DisplayInst : core.fmt.Display T) (_ : T) (f : core.fmt.Formatter) :
+    Result (core.result.Result Unit core.fmt.Error × core.fmt.Formatter) :=
+  ok (.Ok (), f)
 
 def Str.Insts.CoreFmtDisplay.fmt (_ : Str) (f : core.fmt.Formatter) :
     Result (core.result.Result Unit core.fmt.Error × core.fmt.Formatter) :=
@@ -161,6 +178,11 @@ def blake3_servil.wrappers.Hasher.finalize [rt : B3sumRuntime] := rt.b3_hasher_f
 def blake3_servil.wrappers.OutputReader.fill [rt : B3sumRuntime] := rt.b3_reader_fill
 def blake3_servil_core.Hash.as_bytes [rt : B3sumRuntime] := rt.b3_hash_as_bytes
 def blake3_servil_core.Hash.Insts.CoreCmpPartialEqHash.eq [rt : B3sumRuntime] := rt.b3_hash_eq
+def blake3_servil_core.throughput.Cv.as_bytes [rt : B3sumRuntime] := rt.b3_cv_as_bytes
+def blake3_servil_core.throughput.LastCv.as_bytes [rt : B3sumRuntime] := rt.b3_last_cv_as_bytes
+def blake3_servil_core.throughput.TreeHasher.parent_cvs [rt : B3sumRuntime] := rt.b3_tree_parent_cvs
+def blake3_servil_core.throughput.TreeHasher.last_parent_cv [rt : B3sumRuntime] := rt.b3_tree_last_parent_cv
+def blake3_servil_core.throughput.TreeHasher.root_hash [rt : B3sumRuntime] := rt.b3_tree_root_hash
 
 def use_pool_for [rt : B3sumRuntime] := rt.use_pool_for
 def output.write_all_stdout [rt : B3sumRuntime] := rt.write_all_stdout

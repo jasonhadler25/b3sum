@@ -120,6 +120,46 @@ CONTROLS: tuple[tuple[str, str, str, str, str, str], ...] = (
         'Order',
         'release',
     ),
+    (
+        'args_reject_duplicate_inverted',
+        'src/args.rs',
+        '    if seen { bail!("the argument \'{flag}\' cannot be used multiple times") } else { Ok(()) }',
+        '    if !seen { bail!("the argument \'{flag}\' cannot be used multiple times") } else { Ok(()) }',
+        'Outboard',
+        'dev',
+    ),
+    (
+        'outboard_value_off_by_one',
+        'src/outboard.rs',
+        '    if j < layer.whole { cvs[layer.at + j].as_bytes() } else { layer.last.as_bytes() }',
+        '    if j <= layer.whole { cvs[layer.at + j].as_bytes() } else { layer.last.as_bytes() }',
+        'Outboard',
+        'dev',
+    ),
+    (
+        'outboard_node_swapped_children',
+        'src/outboard.rs',
+        '    out.extend_from_slice(value(cvs, below, 2 * index));\n    out.extend_from_slice(value(cvs, below, 2 * index + 1));',
+        '    out.extend_from_slice(value(cvs, below, 2 * index + 1));\n    out.extend_from_slice(value(cvs, below, 2 * index));',
+        'Outboard',
+        'dev',
+    ),
+    (
+        'outboard_node_post_order',
+        'src/outboard.rs',
+        '    out.extend_from_slice(value(cvs, below, 2 * index));\n    out.extend_from_slice(value(cvs, below, 2 * index + 1));\n    node(cvs, layers, layer - 1, 2 * index, out);\n    node(cvs, layers, layer - 1, 2 * index + 1, out);',
+        '    node(cvs, layers, layer - 1, 2 * index, out);\n    node(cvs, layers, layer - 1, 2 * index + 1, out);\n    out.extend_from_slice(value(cvs, below, 2 * index));\n    out.extend_from_slice(value(cvs, below, 2 * index + 1));',
+        'Outboard',
+        'release',
+    ),
+    (
+        'outboard_finish_tree_drop_odd_last',
+        'src/outboard.rs',
+        '        let last = if whole % 2 == 1 { tree.last_parent_cv(&children[whole - 1], &last) } else { last };',
+        '        let last = if whole % 2 == 0 { last } else { last };',
+        'Outboard',
+        'release',
+    ),
 )
 
 

@@ -3,6 +3,7 @@ import Dispatch
 import Output
 import Check
 import Order
+import Outboard
 
 #print axioms B3sumVerify.runtime_consistent
 #print axioms B3sumVerify.args_output_format_exact
@@ -30,3 +31,11 @@ import Order
 #print axioms B3sumVerify.ordered_collector_drain_ordered
 #print axioms B3sumVerify.ordered_collector_insert_and_drain_exact
 #print axioms B3sumVerify.ordered_collector_stops_on_false
+#print axioms B3sumVerify.args_reject_duplicate_exact
+#print axioms B3sumVerify.outboard_value_whole
+#print axioms B3sumVerify.outboard_value_last
+#print axioms B3sumVerify.bao_preorder_length
+#print axioms B3sumVerify.outboard_node_base
+#print axioms B3sumVerify.outboard_node_eq_bao_preorder
+#print axioms B3sumVerify.outboard_finish_tree_exact
+#print axioms B3sumVerify.outboard_finish_tree_single_pair

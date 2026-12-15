@@ -52,7 +52,7 @@ class TestB3sumVerify(unittest.TestCase):
             profiles.add(prof)
             src = (ROOT / rel).read_text()
             self.assertEqual(src.count(old), 1, f'{name} in {rel}')
-        self.assertEqual(modules, {'Dispatch', 'Output', 'Check', 'Order'})
+        self.assertEqual(modules, {'Dispatch', 'Output', 'Check', 'Order', 'Outboard'})
         self.assertEqual(profiles, {'dev', 'release'})
 
     def test_proof_env_strips_ambient_overrides(self):

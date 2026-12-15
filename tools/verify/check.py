@@ -1,6 +1,7 @@
-"""Extract unmodified b3sum with Charon and Aeneas, prove the 26 Lean claims
-against C2SP Blake3.lean, and replay the exported proof certificate with
-leanchecker in both Cargo dev and release profiles.
+"""Extract unmodified b3sum with Charon and Aeneas, prove the 34 Lean claims
+against C2SP Blake3.lean (including Bao-tree pre-order Merkle outboard
+construction), and replay the exported proof certificate with leanchecker in
+both Cargo dev and release profiles.
 
 Run from the repository root:
     python3 tools/verify/check.py [OUTPUT_DIR]
@@ -45,6 +46,10 @@ START_FROM = (
     'crate::Args::quiet',
     'crate::OrderedCollector::new',
     'crate::OrderedCollector::insert_and_drain',
+    'crate::args::reject_duplicate',
+    'crate::outboard::value',
+    'crate::outboard::node',
+    'crate::outboard::finish_tree',
 )
 
 OPAQUE = (
@@ -62,7 +67,7 @@ OPAQUE = (
     'blake3_servil_core::_',
 )
 
-MODULES = ('Contract', 'Dispatch', 'Output', 'Check', 'Order', 'Claims')
+MODULES = ('Contract', 'Dispatch', 'Output', 'Check', 'Order', 'Outboard', 'Claims')
 
 CLAIMS = (
     'B3sumVerify.runtime_consistent',
@@ -91,6 +96,14 @@ CLAIMS = (
     'B3sumVerify.ordered_collector_drain_ordered',
     'B3sumVerify.ordered_collector_insert_and_drain_exact',
     'B3sumVerify.ordered_collector_stops_on_false',
+    'B3sumVerify.args_reject_duplicate_exact',
+    'B3sumVerify.outboard_value_whole',
+    'B3sumVerify.outboard_value_last',
+    'B3sumVerify.bao_preorder_length',
+    'B3sumVerify.outboard_node_base',
+    'B3sumVerify.outboard_node_eq_bao_preorder',
+    'B3sumVerify.outboard_finish_tree_exact',
+    'B3sumVerify.outboard_finish_tree_single_pair',
 )
 
 DEFINITIONS = (
@@ -113,6 +126,12 @@ DEFINITIONS = (
     'b3sum_api.OrderedCollector.insert_and_drain',
     'b3sum_api.OrderedCollector.insert_and_drain_loop',
     'b3sum_api.OrderedCollector.insert_and_drain_loop.body',
+    'b3sum_api.args.reject_duplicate',
+    'b3sum_api.outboard.value',
+    'b3sum_api.outboard.node',
+    'b3sum_api.outboard.finish_tree',
+    'b3sum_api.outboard.finish_tree_loop',
+    'b3sum_api.outboard.finish_tree_loop.body',
 )
 
 SIGNATURES = """import Claims
@@ -188,6 +207,29 @@ open Aeneas Aeneas.Std Result b3sum_api B3sumVerify
           (do let found ← hash_slice_32 mode input
               check.emit_checked_result display expected (.Ok found) a out) = ok (.Ok accepted, out') ∧
           (accepted = true ↔ expected.val.map byte = c2spDigest mode input.val))
+#check (args_reject_duplicate_exact :
+    ∀ [rt : B3sumRuntime], HostContract rt → ∀ (flag : Str) (seen : Bool),
+      (seen = false → args.reject_duplicate flag seen = ok (.Ok ())) ∧
+      (seen = true → ∃ msg : String, args.reject_duplicate flag seen = ok (.Err (.Msg msg))))
+#check (outboard_finish_tree_exact :
+    ∀ [rt : B3sumRuntime], Blake3Contract rt →
+      ∀ (th : CoreTree) (baseLevel : Nat) (len : U64) (whole_groups : Usize)
+        (last : CoreLastCv) (cvs : S CoreCv) (out : alloc.vec.Vec U8),
+        1 ≤ whole_groups.val → baseLevel + whole_groups.val.log2 ≤ 53 →
+        ∀ (hcap : 2 * whole_groups.val ≤ cvs.val.length),
+        out.val.length + 64 * whole_groups.val ≤ Usize.max →
+        (∀ j (hj : j < whole_groups.val),
+          ValidPlace baseLevel j ∧ (cvs.val[j]'(by omega)).place.val = placeNat baseLevel j) →
+        last.first_chunk.val = whole_groups.val * 2 ^ baseLevel →
+        1024 * whole_groups.val * 2 ^ baseLevel + last.len.val = len.val →
+        let leaves : List (List UInt8) :=
+          ((cvs.val.take whole_groups.val).map fun c => c.value.val.map byte) ++
+            [last.value.val.map byte]
+        ∃ (h : blake3_servil_core.Hash) (cvs' : S CoreCv) (out' : alloc.vec.Vec U8),
+          outboard.finish_tree th len whole_groups last cvs out = ok (h, cvs', out') ∧
+          out'.val.map byte = out.val.map byte ++ baoPreOrder (thKey th) (thFlags th) leaves ∧
+          out'.val.length = out.val.length + 64 * whole_groups.val ∧
+          h.val.map byte = merkleRoot (thKey th) (thFlags th) leaves)
 """
 
 def default_target() -> str:
@@ -256,7 +298,7 @@ def norm_funs(text: str) -> list[str]:
         s = ln.strip()
         if s.startswith('let ') and ('wrapping_sub' in s or 'wrapping_add' in s or 'wrapping_mul' in s):
             out.append('ARITH')
-        elif re.match(r'^let i\d* ← [a-z0-9#_.]+ [\+\-\*] [a-z0-9#_.]+$', s):
+        elif re.match(r'^let [a-z_][a-z0-9_]* ← [a-z0-9#_.]+ [\+\-\*] [a-z0-9#_.]+$', s):
             out.append('ARITH')
         elif s == 'then' or s.startswith('then let '):
             out.append('THEN')
@@ -276,9 +318,10 @@ def check_profile_delta(dev_dir: Path, rel_dir: Path) -> dict:
     assert dev_massert == 0 and rel_massert == 0, f'unexpected massert counts dev={dev_massert} rel={rel_massert}'
     rel_wrap = sum(rf.count(w) for w in ('wrapping_add', 'wrapping_sub', 'wrapping_mul'))
     dev_wrap = sum(df.count(w) for w in ('wrapping_add', 'wrapping_sub', 'wrapping_mul'))
-    assert dev_wrap == 0 and rel_wrap == 9, f'unexpected wrapping op counts dev={dev_wrap} rel={rel_wrap}'
+    assert dev_wrap == 0 and rel_wrap == 29, f'unexpected wrapping op counts dev={dev_wrap} rel={rel_wrap}'
     # Strip wrapping arithmetic lines vs checked arithmetic lines and ensure every other
-    # function body line matches (modulo release's un-CSE'd `i2 ← lift (wrapping_mul 2 take)`).
+    # function body line matches (modulo release's un-CSE'd index temporaries in
+    # `write_hash_text` and `outboard.node`).
     rf_cse = rf.replace(
         '  let i2 ← lift (Std.Usize.wrapping_mul 2#usize take)\n'
         '  let s3 ←\n'
@@ -289,6 +332,38 @@ def check_profile_delta(dev_dir: Path, rel_dir: Path) -> dict:
         '    core.array.Array.index (core.ops.index.IndexSlice\n'
         '      (core.slice.index.SliceIndexRangeToUsizeSlice Std.U8)) hex_buf1\n'
         '      { «end» := i1 }\n',
+    ).replace(
+        '    then\n'
+        '      let i3 ← lift (Std.Usize.wrapping_sub layer 1#usize)\n'
+        '      let i4 ← lift (Std.Usize.wrapping_mul 2#usize index)\n'
+        '      outboard.node cvs layers i3 i4 out\n'
+        '    else\n'
+        '      let i3 ← lift (Std.Usize.wrapping_mul 2#usize index)\n'
+        '      let a ← outboard.value cvs below i3\n'
+        '      let s ← lift (Array.to_slice a)\n'
+        '      let out1 ← alloc.vec.Vec.extend_from_slice core.clone.CloneU8 out s\n'
+        '      let i4 ← lift (Std.Usize.wrapping_mul 2#usize index)\n'
+        '      let i5 ← lift (Std.Usize.wrapping_add i4 1#usize)\n'
+        '      let a1 ← outboard.value cvs below i5\n'
+        '      let s1 ← lift (Array.to_slice a1)\n'
+        '      let out2 ← alloc.vec.Vec.extend_from_slice core.clone.CloneU8 out1 s1\n'
+        '      let i6 ← lift (Std.Usize.wrapping_sub layer 1#usize)\n'
+        '      let i7 ← lift (Std.Usize.wrapping_mul 2#usize index)\n'
+        '      let out3 ← outboard.node cvs layers i6 i7 out2\n'
+        '      let i8 ← lift (Std.Usize.wrapping_sub layer 1#usize)\n'
+        '      let i9 ← lift (Std.Usize.wrapping_mul 2#usize index)\n'
+        '      let i10 ← lift (Std.Usize.wrapping_add i9 1#usize)\n'
+        '      outboard.node cvs layers i8 i10 out3\n',
+        '    then outboard.node cvs layers i i1 out\n'
+        '    else\n'
+        '      let a ← outboard.value cvs below i1\n'
+        '      let s ← lift (Array.to_slice a)\n'
+        '      let out1 ← alloc.vec.Vec.extend_from_slice core.clone.CloneU8 out s\n'
+        '      let a1 ← outboard.value cvs below i3\n'
+        '      let s1 ← lift (Array.to_slice a1)\n'
+        '      let out2 ← alloc.vec.Vec.extend_from_slice core.clone.CloneU8 out1 s1\n'
+        '      let out3 ← outboard.node cvs layers i i1 out2\n'
+        '      outboard.node cvs layers i i4 out3\n',
     )
     dn = [l for l in norm_funs(df) if l not in ('ARITH', 'THEN')]
     rn = [l for l in norm_funs(rf_cse) if l not in ('ARITH', 'THEN')]
@@ -299,7 +374,7 @@ def check_profile_delta(dev_dir: Path, rel_dir: Path) -> dict:
         'release_massert': rel_massert,
         'dev_wrapping_ops': dev_wrap,
         'release_wrapping_ops': rel_wrap,
-        'audited_delta': 'wrapping_add/sub/mul lowering only (9 sites in release, 0 in dev)',
+        'audited_delta': 'wrapping_add/sub/mul lowering only (29 sites in release, 0 in dev)',
     }
 
 

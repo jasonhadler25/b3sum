@@ -7,7 +7,7 @@ open b3sum_api
 
 /-! Stdlib models and the `B3sumRuntime` boundary class for `b3sum` verification.
     `B3sumRuntime` models the library and reporting slots. `FileCalls` below
-    models the separate input services. -/
+    models the separate file and descriptor services. -/
 
 /-- External `blake3-servil`, scheduling and output operations. -/
 class B3sumRuntime where
@@ -35,16 +35,10 @@ class B3sumRuntime where
   b3_tree_root_hash : blake3_servil_core.throughput.TreeHasher →
     blake3_servil_core.throughput.Cv → blake3_servil_core.throughput.LastCv → U64 →
     Result blake3_servil_core.Hash
-  -- `b3sum` local runtime / OS / stdout boundary:
+  -- `b3sum` local scheduling and text services:
   use_pool_for : Usize → Result Bool
-  write_all_stdout : Slice U8 → Result (Usize × core.result.Result Unit core.io.error.Error)
-  check_poison : output.OutBuf → Result (core.result.Result Unit core.io.error.Error)
+  path_display : std.path.Path → Result (alloc.borrow.Cow Str String)
   escape_terminal_text : Str → Bool → Result (alloc.borrow.Cow Str String)
-  encode_hex_stack : Slice U8 → Slice U8 → Result (Slice U8)
-  write_formatted_line :
-    ∀ {T0 : Type _}, core.ops.function.FnOnce T0 output.OutBuf (core.result.Result Unit err.Error) →
-      std.path.Path → args.TextFormat → output.OutBuf → T0 →
-      Result (core.result.Result Unit err.Error × output.OutBuf)
   format_args : core.fmt.Arguments → Result String
 
 /-- Reader services. The two `update_from_counted` calls pass `&mut File`
@@ -56,9 +50,11 @@ class FileCalls where
   kind : core.io.error.Error → core.io.error.ErrorKind
   raw : core.io.error.Error → Option I32
   espipe : I32
-  -- One error observation, arbitrary in the Linux step theorems.
-  -- Fixed through a single execution in the pure value model.
+  -- One error observation, arbitrary in the step theorems. Fixed through
+  -- a single execution in the pure value model, not a changing errno.
   last : core.io.error.Error
+  makeError : core.io.error.ErrorKind → Str → core.io.error.Error
+  write : I32 → Slice U8 → Usize → Result Isize
   read : std.fs.File → Slice U8 →
     Result (core.result.Result Usize core.io.error.Error × std.fs.File × Slice U8)
   pread : std.os.fd.owned.BorrowedFd → U64 → Slice U8 →
@@ -104,6 +100,24 @@ abbrev file_end.read_capped_with := files.capped
 abbrev update_from_counted {T : Type} := @FileCalls.counted files T
 abbrev min_packet_read_len := ok files.minimum
 end
+
+/-! ### Stdout and the two concrete `Error::new(&str)` calls -/
+
+/-- At the sole `libc::write` site, a `*const u8` and its void cast
+    carry the supplied bytes. The descriptor and count remain separate
+    Rust arguments. This is not a raw-pointer or memory model. -/
+def core.slice.Slice.as_ptr (x : Slice U8) : Result (Slice U8) := ok x
+def core.ptr.const_ptr.RawPtrConstT.cast (_ : Type) (x : Slice U8) : Result (Slice U8) := ok x
+abbrev libc.unix.write [f : FileCalls] := f.write
+
+def alloc.io.error.Error.new [f : FileCalls] (k : core.io.error.ErrorKind) (msg : Str) :
+    Result core.io.error.Error := ok (f.makeError k msg)
+
+/-- `FnOnce(&mut OutBuf)` has a writeback. In contrast to the prelude's
+    by-value `FnOnce`, both the closure and all five call sites return
+    the resulting buffer as well as the callback reply. -/
+structure BorrowOnce (C B R : Type _) where
+  call_once : C → B → Result (R × B)
 
 /-! ### Standard-library models -/
 
@@ -270,13 +284,8 @@ def blake3_servil_core.throughput.TreeHasher.last_parent_cv [rt : B3sumRuntime] 
 def blake3_servil_core.throughput.TreeHasher.root_hash [rt : B3sumRuntime] := rt.b3_tree_root_hash
 
 def use_pool_for [rt : B3sumRuntime] := rt.use_pool_for
-def output.write_all_stdout [rt : B3sumRuntime] := rt.write_all_stdout
-def output.OutBuf.check_poison [rt : B3sumRuntime] := rt.check_poison
+def std.path.Path.to_string_lossy [rt : B3sumRuntime] := rt.path_display
 def output.escape_terminal_text [rt : B3sumRuntime] := rt.escape_terminal_text
-def output.encode_hex_stack [rt : B3sumRuntime] := rt.encode_hex_stack
-def output.write_formatted_line [rt : B3sumRuntime]
-    {T0 : Type _} (fnInst : core.ops.function.FnOnce T0 output.OutBuf (core.result.Result Unit err.Error)) :=
-  rt.write_formatted_line fnInst
 
 def err.Error.Insts.CoreFmtDisplay.fmt (_ : err.Error) (f : core.fmt.Formatter) :
     Result (core.result.Result Unit core.fmt.Error × core.fmt.Formatter) :=

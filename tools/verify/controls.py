@@ -62,7 +62,7 @@ CONTROLS: tuple[tuple[str, str, str, str, str, str], ...] = (
         'update_skip_serial',
         'src/main.rs',
         '        hasher.update(input);',
-        '        let _ = (hasher, input);',
+        '        hasher.update(&[]);',
         'Dispatch',
         'dev',
     ),
@@ -214,7 +214,7 @@ CONTROLS: tuple[tuple[str, str, str, str, str, str], ...] = (
         'outboard_finish_tree_drop_odd_last',
         'src/outboard.rs',
         '        let last = if whole % 2 == 1 { tree.last_parent_cv(&children[whole - 1], &last) } else { last };',
-        '        let last = if whole % 2 == 0 { last } else { last };',
+        '        let last = if whole % 2 == 1 { let _ = tree.last_parent_cv(&children[whole - 1], &last); last } else { last };',
         'Outboard',
         'release',
     ),
@@ -313,6 +313,56 @@ CONTROLS += (
      'bytes_hashed: extra, cursor_moved: sequential', 'Promote', 'release'),
 )
 
+OUTPUT_CONTROLS = (
+    ('hex_alphabet', 'src/output.rs',
+     'b"0123456789abcdef"', 'b"0123456789abcdeF"', 'Hex', 'dev'),
+    ('hex_high_shift', 'src/output.rs',
+     'HEX[(b >> 4) as usize]', 'HEX[(b >> 3) as usize]', 'Hex', 'dev'),
+    ('hex_low_mask', 'src/output.rs',
+     'HEX[(b & 0x0f) as usize]', 'HEX[(b & 0x0e) as usize]', 'Hex', 'release'),
+    ('hex_overwrite_high', 'src/output.rs',
+     'dst[2 * i + 1] = HEX', 'dst[2 * i] = HEX', 'Hex', 'release'),
+    ('stdout_zero_kind', 'src/output.rs',
+     'io::ErrorKind::WriteZero,', 'io::ErrorKind::Other,', 'Writes', 'release'),
+    ('stdout_retry_other', 'src/output.rs',
+     'io::ErrorKind::Interrupted => continue', 'io::ErrorKind::WouldBlock => continue', 'Writes', 'dev'),
+    ('stdout_repeat_prefix', 'src/output.rs',
+     'bytes = &bytes[n..];', 'bytes = &bytes[0..];', 'Writes', 'dev'),
+    ('stdout_count_offer', 'src/output.rs',
+     'written += n;', 'written += bytes.len();', 'Writes', 'release'),
+    ('stdout_fatal_success', 'src/output.rs',
+     'Err(e) => return (written, Err(e)),', 'Err(_) => return (written, Ok(())),', 'Writes', 'release'),
+    ('stdout_descriptor', 'src/output.rs',
+     'libc::write(1, chunk.', 'libc::write(2, chunk.', 'Stdout', 'dev'),
+    ('stdout_zero_as_os_error', 'src/output.rs',
+     'if rc < 0 { Err(io::Error::last_os_error()) }',
+     'if rc <= 0 { Err(io::Error::last_os_error()) }', 'Stdout', 'release'),
+    ('stdout_empty_offer', 'src/output.rs',
+     'chunk.as_ptr().cast(), chunk.len()', 'chunk.as_ptr().cast(), 0', 'Stdout', 'dev'),
+    ('poison_kind', 'src/output.rs',
+     'io::ErrorKind::BrokenPipe,', 'io::ErrorKind::WriteZero,', 'Output', 'release'),
+    ('path_skip_backslash', 'src/output.rs',
+     'escape_terminal_text(&unicode_cow, true)', 'escape_terminal_text(&unicode_cow, false)', 'Layout', 'dev'),
+    ('layout_no_names', 'src/output.rs',
+     'if format == TextFormat::DigestOnly {', 'if format == TextFormat::Gnu {', 'Layout', 'release'),
+    ('layout_separator', 'src/output.rs',
+     'out.write_bytes(b"  ")?;', 'out.write_bytes(b"**")?;', 'Layout', 'dev'),
+    ('layout_bsd', 'src/output.rs',
+     'out.write_bytes(b") = ")?;', 'out.write_bytes(b") - ")?;', 'Layout', 'release'),
+    ('layout_newline', 'src/output.rs',
+     'out.write_bytes(b"\\n")?;', 'out.write_bytes(b"\\r")?;', 'Layout', 'dev'),
+    ('layout_escape', 'src/output.rs',
+     'out.write_bytes(b"\\\\")?;', 'out.write_bytes(b"/")?;', 'Layout', 'release'),
+    ('layout_lost_flush_error', 'src/output.rs',
+     'out.finish_line()?;', 'let _ = out.finish_line();', 'Layout', 'dev'),
+    ('raw_truncate', 'src/output.rs',
+     'out.write_bytes(&hash.as_bytes()[..take])', 'out.write_bytes(&hash.as_bytes()[..0])', 'Printer', 'release'),
+    ('print_lost_callback_error', 'src/output.rs',
+     '|out| write_hash_text(&hash, args, out)',
+     '|out| { let _ = write_hash_text(&hash, args, out); Ok(()) }', 'Printer', 'dev'),
+)
+CONTROLS += OUTPUT_CONTROLS
+
 LINUX_CONTROLS = (
     ('nowait_zero_as_eof', 'src/file_end.rs',
      'if rc == 0 && flags == 0 {', 'if rc == 0 {', 'LinuxRead', 'release'),
@@ -400,6 +450,69 @@ def require_input_goal(name: str, diagnostic: str, output: str) -> None:
         assert 'ErrorKind.WouldBlock' in context, name
 
 
+# Required fragments of the actual goal, not merely the tactic text or
+# hypotheses. The expected operand sometimes reduces away in the goal;
+# in those cases check its earlier equation in the local context too.
+STRICT_GOALS = {
+    # Preserve the called services even when the serial worker drops the
+    # input or the odd-tail call's reply is discarded. This keeps both
+    # inherited controls subject to the same external signature pins.
+    'update_skip_serial': ('Std.Array.empty U8', 'data := h.data ++ ↑input'),
+    'outboard_finish_tree_drop_odd_last': ('last_parent_cv th c top.last', 'last := top.last'),
+    'hex_alphabet': ('101#u8, 70#u8]', 'u8of (hexChar i)'),
+    'hex_high_shift': ('b >>> 3#i32', 'ok (cont (atByte src j, out))'),
+    'hex_low_mask': ('b &&& 14#u8', 'first.update l i7'),
+    'hex_overwrite_high': ('first.update i', 'hexChar ((byte b).toNat % 16)'),
+    'stdout_zero_kind': ('ErrorKind.Other', 'ErrorKind.WriteZero'),
+    'stdout_retry_other': ('FileCalls.kind e = core.io.error.ErrorKind.Interrupted', 'ControlFlow.cont (b, t, k)'),
+    'stdout_repeat_prefix': ('start := 0#usize', 'ControlFlow.cont (rest b n,'),
+    'stdout_count_offer': ('k.wrapping_add (Slice.len b)', 'Packet.next k (width b n)'),
+    'stdout_fatal_success': ('(k, core.result.Result.Ok ())', '(k, core.result.Result.Err e)'),
+    'stdout_descriptor': ('FileCalls.write 2#i32 b', 'FileCalls.write 1#i32 b'),
+    'stdout_zero_as_os_error': ('↑rc ≤ 0', '↑rc < 0'),
+    'stdout_empty_offer': ('FileCalls.write 1#i32 b 0#usize', 'FileCalls.write 1#i32 b (Slice.len b)'),
+    'poison_kind': ('ErrorKind.WriteZero', 'ErrorKind.BrokenPipe'),
+    'path_skip_backslash': ('escape_terminal_text raw false', 'filepath_string := original'),
+    'layout_no_names': ('TextFormat.eq args.TextFormat.Gnu args.TextFormat.Gnu', 'write_bytes x.2 v.bytes'),
+    'layout_separator': ('[42#u8, 42#u8]', '[32#u8, 32#u8]'),
+    'layout_bsd': ('[41#u8, 32#u8, 45#u8, 32#u8]', '[41#u8, 32#u8, 61#u8, 32#u8]'),
+    'layout_newline': ('[13#u8]', '[10#u8]'),
+    'layout_escape': ('[47#u8]', '[92#u8]'),
+    'layout_lost_flush_error': ('ok (core.result.Result.Ok (), b)', 'core.result.Result.Err (err.Error.Io'),
+    'raw_truncate': ('h { «end» := 0#usize }', 'o.write_bytes s'),
+    'print_lost_callback_error': ('core.result.Result.Ok (), tupled_args1', '= output.write_hash_text h a o'),
+    'write_hash_text_truncate': ('hb1 { «end» := take }', 'Layout.put [s3] Layout.done ob'),
+}
+STRICT_CONTEXT = {
+    'hex_high_shift': 'b >>> 4#i32',
+    'hex_low_mask': 'b &&& 15#u8',
+    'hex_overwrite_high': 'first.update l',
+    'stdout_retry_other': 'ErrorKind.WouldBlock',
+    'path_skip_backslash': 'escape_terminal_text raw true',
+    'raw_truncate': 'h { «end» := n } = ok s',
+}
+
+
+def require_strict_goal(name: str, output: str) -> None:
+    lines = output.splitlines()
+    errors = [(i, m[2]) for i, line in enumerate(lines) if (m := _LOCATION.match(line))]
+    count = 0
+    for n, (i, msg) in enumerate(errors):
+        if msg in _SECONDARY:
+            continue
+        # One proof diagnostic can include several cases. Never borrow
+        # a missing operand from a later goal, error, or linter message.
+        end = errors[n+1][0] if n+1 < len(errors) else len(lines)
+        context, _, goals = '\n'.join(lines[i+1:end]).partition('⊢')
+        first = re.split(r'(?m)^case |^⊢', goals, maxsplit=1)[0]
+        goal = ' '.join(first.split())
+        assert all(term in goal for term in STRICT_GOALS[name]), (name, goal[:800])
+        assert STRICT_CONTEXT.get(name, '') in ' '.join(context.split()), name
+        count += 1
+    # Both sides of the retry test and both forms of Cow are checked.
+    assert count == (2 if name in ('stdout_retry_other', 'path_skip_backslash') else 1), (name, count)
+
+
 def copy_crate(dst: Path) -> None:
     dst.mkdir(parents=True)
     for name in ('Cargo.toml', 'Cargo.lock', 'src', 'build.rs', 'build_version.rs'):
@@ -435,6 +548,8 @@ def run_control(ctrl, target: str, work_root: Path, env: dict, aeb: Path, leanbi
             raise AssertionError(f'{name}: expected a proof error in {expected_mod}; see {cout / prof}') from failure
         if name in INPUT_GOALS:
             require_input_goal(name, evidence, failure.output)
+        if ctrl in OUTPUT_CONTROLS or name in STRICT_GOALS:
+            require_strict_goal(name, failure.output)
     else:
         raise AssertionError(f'{name}: survived in {expected_mod}')
 
@@ -460,6 +575,13 @@ def check_baseline(path: Path, target: str) -> str:
         assert tuple(data['certificate']['claims']) == check.claims_for(target)
         assert set(data['certificate']['definitions']) == set(check.defs_for(target))
         assert data['funs_sha256'] == check.sha256((path / prof / 'gen/B3sum/Funs.lean').read_bytes()).hexdigest()
+        assert data['types_sha256'] == check.sha256((path / prof / 'gen/B3sum/Types.lean').read_bytes()).hexdigest()
+        assert data['external_templates'] == check.external_templates(path / prof / 'raw', target)
+        for key, file in [('raw_sha256', 'b3sum.llbc'), ('adapted_sha256', 'adapted/b3sum.llbc')]:
+            assert data['output_lower'][key] == check.sha256((path / prof / file).read_bytes()).hexdigest(), file
+        cert = data['certificate']
+        assert set(cert['checkers']) == set(check.certificate.CHECKERS)
+        assert cert['sha256'] == check.sha256((path / prof / 'proof.ndjson').read_bytes()).hexdigest()
     return info['input_sha256']
 
 

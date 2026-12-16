@@ -93,13 +93,16 @@ theorem reported (hb : Blake3Contract rt) (m : Mode) (f : File) (buf endBuf : Bu
 /-- A consistency witness for the positioned success premises. This is
     not a `read(2)` or scheduler implementation. It supplies just the
     returned prefix, counted bytes and incremental state; the hash and
-    metadata still have to be computed by the extracted functions. -/
-@[instance_reducible] private def replies (extra : S U8) : FileCalls where
+    metadata still have to be computed by the extracted functions. On
+    stdout report one byte at a time for every nonempty offer. -/
+@[instance_reducible] def replies (extra : S U8) : FileCalls where
   minimum := 4096#usize
   kind _ := .Other
   raw _ := none
   espipe := 29#i32
   last := ⟨0⟩
+  makeError _ _ := ⟨1⟩
+  write _ _ n := ok (if n.val = 0 then 0#isize else 1#isize)
   read _ _ := fail .panic
   pread _ _ _ := fail .panic
   capped _ _ buf _ := ok (.Ok false,buf)

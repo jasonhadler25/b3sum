@@ -178,12 +178,12 @@ jobs:
           done
 
   verify_lean:
-    name: Lean 4 verification (104 Linux claims, dev + release + kernel replay + 46 fault controls)
+    name: Lean 4 verification (138 Linux claims, dev + release + dual replay + 68 fault controls)
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-      - name: Check the suite, prove both profiles, replay with leanchecker and reject planted Rust faults
+      - name: Check the suite, prove both profiles, replay both ways and reject planted Rust faults
         run: |
           python3 tools/verify/test_verify.py
           python3 tools/verify/run.py --jobs 3 --controls

@@ -3,7 +3,7 @@
 
 Used identically by normal users and GitHub Actions CI (Rule #8):
 
-    python3 tools/verify/run.py                 # 96 claims (104 on Linux), dev + release + leanchecker
+    python3 tools/verify/run.py                 # 130 claims (138 on Linux), both profiles and both checkers
     python3 tools/verify/run.py --controls      # also run planted semantic Rust fault controls
     python3 tools/verify/run.py --bootstrap-only
 
@@ -231,7 +231,9 @@ def ensure_lean(toolchain_dir: Path, url: str, expected_sha256: str) -> Path:
     lean_root = toolchain_dir / f'lean-{LEAN_VERSION}'
     lean_bin = lean_root / 'bin'
     marker = lean_root / '.verified-sha256'
-    if marker.is_file() and marker.read_text().strip() == expected_sha256 and (lean_bin / 'leanchecker').is_file():
+    required = ('lean', 'leanexport', 'leanchecker', 'leanchecker-paranoid')
+    if (marker.is_file() and marker.read_text().strip() == expected_sha256 and
+            all((lean_bin / tool).is_file() for tool in required)):
         ver = subprocess.check_output([str(lean_bin / 'lean'), '--version'], text=True)
         if LEAN_COMMIT in ver:
             return lean_bin
@@ -246,6 +248,9 @@ def ensure_lean(toolchain_dir: Path, url: str, expected_sha256: str) -> Path:
     ver = subprocess.check_output([str(lean_bin / 'lean'), '--version'], text=True)
     if LEAN_COMMIT not in ver:
         raise RuntimeError(f'Lean commit mismatch; expected {LEAN_COMMIT}, got: {ver.strip()}')
+    for tool in required:
+        if not (lean_bin / tool).is_file():
+            raise RuntimeError(f'missing {tool} in pinned Lean installation')
     marker.write_text(expected_sha256 + '\n')
     return lean_bin
 

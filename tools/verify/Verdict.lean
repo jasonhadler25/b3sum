@@ -35,6 +35,8 @@ private theorem passed
       core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual,
       err.Error.Insts.CoreConvertFromError.from] at h2
 
+variable [FileCalls]
+
 /-- Even with arbitrary runtime replies, a verdict on a digest must be
     exactly the hash comparator's reply. A failed hash cannot report `true`. -/
 theorem report_verdict [rt : B3sumRuntime] (display : Str) (expected : blake3_servil_core.Hash)

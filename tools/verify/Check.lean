@@ -86,6 +86,9 @@ theorem hex_half_byte_exact [rt : B3sumRuntime] (hh : HostContract rt) (b : U8) 
 
 /-! ### `check::emit_checked_result` soundness & completeness -/
 
+section
+variable [files : FileCalls]
+
 /-- **Theorem (`B3sumVerify.emit_checked_result_match_quiet`):** When `res = Ok h`, `expected = h`,
     and `--quiet` (`Command::Check true`) is set, `emit_checked_result` returns `Ok true` without
     writing any bytes to `out`! -/
@@ -102,29 +105,27 @@ theorem emit_checked_result_match_quiet [rt : B3sumRuntime]
 
 /-- **Theorem (`B3sumVerify.emit_checked_result_match_verbose`):** When `res = Ok h`, `expected = h`,
     and `--quiet` is NOT set, `emit_checked_result` appends `safe_display ++ ": OK\n"` and returns
-    `Ok true` (assuming `out` has room and stdout succeeds). -/
+    `Ok true` when `out` has room and buffers the line. No write assumption. -/
 theorem emit_checked_result_match_verbose [rt : B3sumRuntime]
-    (hb : Blake3Contract rt) (hh : HostContract rt)
+    (hb : Blake3Contract rt)
     (display : Str) (expected : blake3_servil_core.Hash) (a : Args) (hcmd : a.command = .Check false)
     (out : output.OutBuf) (hp : out.poisoned = false) (hfl : out.flush_each_line = false)
     (hEsc : ∃ s : Str, rt.escape_terminal_text display false = ok (.Borrowed s) ∧
-      out.buf.val.length + s.val.length + 5 ≤ 32768)
-    (hw : ∀ s : S U8, rt.write_all_stdout s = ok (s.len, .Ok ())) :
+      out.buf.val.length + s.val.length + 5 ≤ 32768) :
     ∃ (s : Str) (out' : output.OutBuf),
       rt.escape_terminal_text display false = ok (.Borrowed s) ∧
       check.emit_checked_result display expected (.Ok expected) a out = ok (.Ok true, out') ∧
       out'.buf.val = out.buf.val ++ s.val ++ [58#u8, 32#u8, 79#u8, 75#u8, 10#u8] := by
   obtain ⟨s, hs_ok, hs_fit⟩ := hEsc
   have hq : Args.quiet a = ok false := by rw [args_quiet_exact, hcmd]
-  obtain ⟨out1, hw1, hbuf1, hp1, hfl1, _⟩ := outbuf_write_bytes_buffered hh out hp s (by omega)
+  obtain ⟨out1, hw1, hbuf1, hp1, hfl1, _⟩ := outbuf_write_bytes_buffered out hp s (by omega)
   let okTag : Slice U8 := (Std.Array.make 5#usize [58#u8, 32#u8, 79#u8, 75#u8, 10#u8]).to_slice
   have hok_val : okTag.val = [58#u8, 32#u8, 79#u8, 75#u8, 10#u8] := by
     simp [okTag, Std.Array.make_val]
-  obtain ⟨out2, hw2, hbuf2, hp2, hfl2, _⟩ :=
-    outbuf_write_bytes_buffered hh out1 hp1 okTag (by rw [hbuf1, List.length_append, hok_val]; simp; omega)
-  obtain ⟨out3, hfin, _, _, _, hkeep⟩ := outbuf_finish_line_exact hh out2 hp2 hw
-  have hout3 : out3 = out2 := hkeep (by rw [hfl2, hfl1, hfl])
-  rw [hout3] at hfin
+  obtain ⟨out2, hw2, hbuf2, _, hfl2, _⟩ :=
+    outbuf_write_bytes_buffered out1 hp1 okTag (by rw [hbuf1, List.length_append, hok_val]; simp; omega)
+  have hfin : output.OutBuf.finish_line out2 = ok (.Ok (), out2) := by
+    simp only [output.OutBuf.finish_line,hfl2,hfl1,hfl,Bool.false_eq_true,↓reduceIte]
   refine ⟨s, out2, hs_ok, ?_, by rw [hbuf2, hbuf1, hok_val]⟩
   let sSl : Slice U8 := s
   have hw1' : output.OutBuf.write_bytes out sSl = ok (.Ok (), out1) := hw1
@@ -141,28 +142,26 @@ theorem emit_checked_result_match_verbose [rt : B3sumRuntime]
     `expected ≠ found`, `emit_checked_result` NEVER accepts (`Ok true`) — it ALWAYS emits
     `safe_display ++ ": FAILED\n"` (even under `--quiet`!) and returns `Ok false`. -/
 theorem emit_checked_result_mismatch [rt : B3sumRuntime]
-    (hb : Blake3Contract rt) (hh : HostContract rt)
+    (hb : Blake3Contract rt)
     (display : Str) (expected found : blake3_servil_core.Hash) (hne : expected ≠ found)
     (a : Args) (out : output.OutBuf) (hp : out.poisoned = false) (hfl : out.flush_each_line = false)
     (hEsc : ∃ s : Str, rt.escape_terminal_text display false = ok (.Borrowed s) ∧
-      out.buf.val.length + s.val.length + 9 ≤ 32768)
-    (hw : ∀ s : S U8, rt.write_all_stdout s = ok (s.len, .Ok ())) :
+      out.buf.val.length + s.val.length + 9 ≤ 32768) :
     ∃ (s : Str) (out' : output.OutBuf),
       rt.escape_terminal_text display false = ok (.Borrowed s) ∧
       check.emit_checked_result display expected (.Ok found) a out = ok (.Ok false, out') ∧
       out'.buf.val = out.buf.val ++ s.val ++
         [58#u8, 32#u8, 70#u8, 65#u8, 73#u8, 76#u8, 69#u8, 68#u8, 10#u8] := by
   obtain ⟨s, hs_ok, hs_fit⟩ := hEsc
-  obtain ⟨out1, hw1, hbuf1, hp1, hfl1, _⟩ := outbuf_write_bytes_buffered hh out hp s (by omega)
+  obtain ⟨out1, hw1, hbuf1, hp1, hfl1, _⟩ := outbuf_write_bytes_buffered out hp s (by omega)
   let failTag : Slice U8 :=
     (Std.Array.make 9#usize [58#u8, 32#u8, 70#u8, 65#u8, 73#u8, 76#u8, 69#u8, 68#u8, 10#u8]).to_slice
   have hfail_val : failTag.val = [58#u8, 32#u8, 70#u8, 65#u8, 73#u8, 76#u8, 69#u8, 68#u8, 10#u8] := by
     simp [failTag, Std.Array.make_val]
-  obtain ⟨out2, hw2, hbuf2, hp2, hfl2, _⟩ :=
-    outbuf_write_bytes_buffered hh out1 hp1 failTag (by rw [hbuf1, List.length_append, hfail_val]; simp; omega)
-  obtain ⟨out3, hfin, _, _, _, hkeep⟩ := outbuf_finish_line_exact hh out2 hp2 hw
-  have hout3 : out3 = out2 := hkeep (by rw [hfl2, hfl1, hfl])
-  rw [hout3] at hfin
+  obtain ⟨out2, hw2, hbuf2, _, hfl2, _⟩ :=
+    outbuf_write_bytes_buffered out1 hp1 failTag (by rw [hbuf1, List.length_append, hfail_val]; simp; omega)
+  have hfin : output.OutBuf.finish_line out2 = ok (.Ok (), out2) := by
+    simp only [output.OutBuf.finish_line,hfl2,hfl1,hfl,Bool.false_eq_true,↓reduceIte]
   have hdec : decide (expected = found) = false := decide_eq_false hne
   refine ⟨s, out2, hs_ok, ?_, by rw [hbuf2, hbuf1, hfail_val]⟩
   let sSl : Slice U8 := s
@@ -177,6 +176,7 @@ theorem emit_checked_result_mismatch [rt : B3sumRuntime]
         failTag from rfl, hw2]
   simp only [bind_ok, uncurry_apply_pair, hfin]
 
+omit files in
 private theorem string_to_slice_ok (s : String) (h : s.toUTF8.size ≤ 32768) :
     ∃ sl : Slice U8, stringToSlice s = ok sl ∧ sl.val.length = s.toUTF8.size := by
   have hmax : 32768 ≤ Usize.max := by
@@ -196,7 +196,7 @@ theorem emit_checked_result_err_never_accepts [rt : B3sumRuntime] (hh : HostCont
     (out : output.OutBuf) (hp : out.poisoned = false)
     (hfmt_small : ∀ msg : core.fmt.Arguments, ∃ s, rt.format_args msg = ok s ∧
       out.buf.val.length + s.toUTF8.size ≤ 32768)
-    (hw : ∀ s : S U8, rt.write_all_stdout s = ok (s.len, .Ok ())) :
+    (hw : ∀ s : S U8, output.write_all_stdout s = ok (s.len, .Ok ())) :
     ∃ out', check.emit_checked_result display expected (.Err e) a out = ok (.Ok false, out') := by
   obtain ⟨safeD, hsafeD⟩ := hh.escape_total display false
   have hts : alloc.string.ToString.Blanket.to_string err.Error.Insts.CoreFmtDisplay e = ok "error" := rfl
@@ -212,8 +212,8 @@ theorem emit_checked_result_err_never_accepts [rt : B3sumRuntime] (hh : HostCont
   obtain ⟨msgSlice, hmsg_sl, hmsg_len⟩ := string_to_slice_ok msgStr (by omega)
   have hmsg_bytes : alloc.string.String.as_bytes msgStr = ok msgSlice := hmsg_sl
   obtain ⟨out1, hw1, _, hp1, _, _⟩ :=
-    outbuf_write_bytes_buffered hh out hp msgSlice (by rw [hmsg_len]; exact hmsg_fit)
-  obtain ⟨out2, hfin, _, _, _, _⟩ := outbuf_finish_line_exact hh out1 hp1 hw
+    outbuf_write_bytes_buffered out hp msgSlice (by rw [hmsg_len]; exact hmsg_fit)
+  obtain ⟨out2, hfin, _, _, _, _⟩ := outbuf_finish_line_exact out1 hp1 (fun _ => hw _)
   have hnew_disp : ∀ (inst : core.fmt.Display (alloc.borrow.Cow Str String))
       (v : alloc.borrow.Cow Str String),
       core.fmt.rt.Argument.new_display inst v = ok rtArg := fun _ _ => rfl
@@ -238,8 +238,7 @@ theorem end_to_end_hash_and_check_c2sp [rt : B3sumRuntime]
     (a : Args) (hcmd : a.command = .Check true)
     (out : output.OutBuf) (hp : out.poisoned = false) (hfl : out.flush_each_line = false)
     (hEsc : ∃ s : Str, rt.escape_terminal_text display false = ok (.Borrowed s) ∧
-      out.buf.val.length + s.val.length + 9 ≤ 32768)
-    (hw : ∀ s : S U8, rt.write_all_stdout s = ok (s.len, .Ok ())) :
+      out.buf.val.length + s.val.length + 9 ≤ 32768) :
     ∃ (accepted : Bool) (out' : output.OutBuf),
       (do let found ← hash_slice_32 mode input
           check.emit_checked_result display expected (.Ok found) a out) = ok (.Ok accepted, out') ∧
@@ -251,7 +250,7 @@ theorem end_to_end_hash_and_check_c2sp [rt : B3sumRuntime]
     rw [hfound_ok, bind_ok]
     exact emit_checked_result_match_quiet hb hh display expected a hcmd out
   · obtain ⟨_, out', _, hmis, _⟩ :=
-      emit_checked_result_mismatch hb hh display expected found heq a out hp hfl hEsc hw
+      emit_checked_result_mismatch hb display expected found heq a out hp hfl hEsc
     have hbytes_ne : expected.val.map byte ≠ c2spDigest mode input.val := by
       rw [← hfound_c2sp]
       intro hmap; apply heq; apply Std.Array.ext
@@ -259,6 +258,8 @@ theorem end_to_end_hash_and_check_c2sp [rt : B3sumRuntime]
         have := congrArg u8of hxy; simpa only [u8of_byte] using this) hmap
     refine ⟨false, out', ?_, by simp [hbytes_ne]⟩
     rw [hfound_ok, bind_ok]; exact hmis
+
+end
 
 /-- **Theorem (`B3sumVerify.check_is_stdin_role_exact`):** `check::is_stdin_role`
     returns `true` iff the input role is `StdinDash` or `StdinStreamAlias`,

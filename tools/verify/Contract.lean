@@ -2,7 +2,7 @@ import B3sum.Funs
 import Blake3
 import Checked
 
-/-! C2SP BLAKE3 library contract (`Blake3Contract`), OS/stdout boundary contract
+/-! C2SP BLAKE3 library contract (`Blake3Contract`), scheduling and text contract
     (`HostContract`), byte/hex codecs, and a constructive witness (`runtime_consistent`)
     proving all boundary contracts are jointly satisfiable. -/
 open Aeneas Aeneas.Std Result b3sum_api Checked
@@ -235,19 +235,10 @@ structure Blake3Contract (rt : B3sumRuntime) : Prop where
         c2spRootBytesBytes (thKey th) (thFlags th)
           (left.value.val.map byte) (right.value.val.map byte)
 
-/-- **`b3sum` host / stdout / hex boundary contract (`HostContract`):**
-    Characterizes the OS stdout syscall wrapper, poisoning check, terminal escaping,
-    and hex encoding helpers at `b3sum`'s local boundary. -/
+/-- Scheduling and availability of the remaining formatting services.
+    No assumption about the hex encoder, write loop or poisoning checks. -/
 structure HostContract (rt : B3sumRuntime) : Prop where
   use_pool_total : ∀ n : Usize, ∃ b : Bool, rt.use_pool_for n = ok b
-  check_poison_exact : ∀ ob : output.OutBuf,
-    (ob.poisoned = false → rt.check_poison ob = ok (.Ok ())) ∧
-    (ob.poisoned = true → ∃ e, rt.check_poison ob = ok (.Err e))
-  encode_hex_exact : ∀ (src dst : S U8),
-    dst.val.length = 2 * src.val.length →
-    ∃ out, rt.encode_hex_stack src dst = ok out ∧
-      out.val.length = dst.val.length ∧
-      out.val.map byte = encodeHex (src.val.map byte)
   escape_total : ∀ (s : Str) (eb : Bool),
     ∃ c, rt.escape_terminal_text s eb = ok c
   format_total : ∀ a : core.fmt.Arguments,
@@ -304,26 +295,15 @@ def exampleRuntime : B3sumRuntime where
       (left.value.val.map byte) (right.value.val.map byte)).map u8of
     ok (.from bs (by rw [List.length_map, c2spRootBytesBytes_length]; rfl))
   use_pool_for _ := ok false
-  write_all_stdout s := ok (s.len, .Ok ())
-  check_poison ob := if ob.poisoned then ok (.Err ⟨32⟩) else ok (.Ok ())
+  path_display p := ok (.Owned p)
   escape_terminal_text s _ := ok (.Borrowed s)
-  encode_hex_stack src dst :=
-    if h : dst.val.length = 2 * src.val.length then
-      let bs := (encodeHex (src.val.map byte)).map u8of
-      have hl : bs.length = dst.val.length := by
-        rw [List.length_map, encodeHex_length, List.length_map, h]
-      ok (.from bs (by rw [hl]; exact dst.property))
-    else fail .panic
-  write_formatted_line fnInst _ _ out f := do
-    let r ← fnInst.call_once f out
-    ok (r, out)
   format_args _ := ok ""
 
 /-- **Theorem (`B3sumVerify.runtime_consistent`):** The `Blake3Contract` and `HostContract`
     boundary specifications are jointly consistent (constructively witnessed). -/
 theorem runtime_consistent :
     ∃ rt : B3sumRuntime, Blake3Contract rt ∧ HostContract rt := by
-  refine ⟨exampleRuntime, ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩, ⟨?_, ?_, ?_, ?_, ?_⟩⟩
+  refine ⟨exampleRuntime, ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩, ⟨?_, ?_, ?_⟩⟩
   · intro m inp; refine ⟨_, rfl, ?_⟩; rw [Std.Array.from_val]; exact map_byte_u8of _
   · intro _ _; rfl
   · intro _ _ _; exact ⟨_, _, rfl, rfl⟩
@@ -374,13 +354,6 @@ theorem runtime_consistent :
     refine ⟨_, rfl, ?_⟩
     rw [Std.Array.from_val]; exact map_byte_u8of _
   · intro _; exact ⟨false, rfl⟩
-  · intro ob
-    refine ⟨fun h => by change (if ob.poisoned then _ else _) = _; simp [h],
-            fun h => ⟨⟨32⟩, by change (if ob.poisoned then _ else _) = _; simp [h]⟩⟩
-  · intro src dst h
-    refine ⟨_, by change (if h : _ then _ else _) = _; rw [dite_eq_left h], ?_, ?_⟩
-    · rw [Slice.from_val, List.length_map, encodeHex_length, List.length_map, h]
-    · rw [Slice.from_val]; exact map_byte_u8of _
   · intro s _; exact ⟨.Borrowed s, rfl⟩
   · intro _; exact ⟨"", rfl, by change 0 ≤ Usize.max; omega⟩
 

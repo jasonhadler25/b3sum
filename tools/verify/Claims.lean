@@ -5,6 +5,7 @@ import Order
 import Outboard
 import ReadBack
 import FileResult
+import FileOutput
 
 #print axioms B3sumVerify.runtime_consistent
 #print axioms B3sumVerify.args_output_format_exact
@@ -102,3 +103,37 @@ import FileResult
 #print axioms B3sumVerify.Input.partial_never_matches
 #print axioms B3sumVerify.Input.reported
 #print axioms B3sumVerify.Input.possible
+#print axioms B3sumVerify.Hex.alphabet
+#print axioms B3sumVerify.Hex.split_byte
+#print axioms B3sumVerify.Hex.step
+#print axioms B3sumVerify.Hex.encoded
+#print axioms B3sumVerify.check_poison_exact
+#print axioms B3sumVerify.hex_request
+#print axioms B3sumVerify.Writes.Trace.account
+#print axioms B3sumVerify.Writes.Trace.last
+#print axioms B3sumVerify.Writes.empty
+#print axioms B3sumVerify.Writes.request
+#print axioms B3sumVerify.Writes.exact_writes
+#print axioms B3sumVerify.Writes.returned
+#print axioms B3sumVerify.Writes.completes
+#print axioms B3sumVerify.Stdout.descriptor
+#print axioms B3sumVerify.Stdout.nonnegative
+#print axioms B3sumVerify.Stdout.exact_stdout
+#print axioms B3sumVerify.Stdout.writes_all
+#print axioms B3sumVerify.Stdout.flush
+#print axioms B3sumVerify.Stdout.failure
+#print axioms B3sumVerify.Layout.filepath
+#print axioms B3sumVerify.Layout.layout
+#print axioms B3sumVerify.Layout.formatted
+#print axioms B3sumVerify.Layout.print
+#print axioms B3sumVerify.Layout.hash_record
+#print axioms B3sumVerify.Layout.queued
+#print axioms B3sumVerify.Delivery.Reports.account
+#print axioms B3sumVerify.Delivery.Reports.full
+#print axioms B3sumVerify.Delivery.close_put
+#print axioms B3sumVerify.Delivery.collect
+#print axioms B3sumVerify.Delivery.fatal
+#print axioms B3sumVerify.Delivery.successful
+#print axioms B3sumVerify.Delivery.hash_to_stdout
+#print axioms B3sumVerify.Input.printed
+#print axioms B3sumVerify.Input.printable

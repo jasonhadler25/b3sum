@@ -1,6 +1,6 @@
 """Extract unmodified b3sum with Charon and Aeneas, check the C2SP, output,
 XOF, file input, verdict, ordering and Bao outboard proofs, and replay the exported
-certificate with leanchecker in both Cargo dev and release profiles.
+certificate with leanchecker and leanchecker-paranoid in both Cargo profiles.
 
 Run from the repository root:
     python3 tools/verify/check.py [OUTPUT_DIR]
@@ -20,6 +20,8 @@ ROOT = Path(__file__).resolve().parents[2]
 VER = ROOT / 'tools' / 'verify'
 sys.path.insert(0, str(VER))
 import certificate
+import examples
+import output_lower
 from run import fresh_dir
 
 RUST = '739adecd444342128b4ef32cbbd8352856cb1651'
@@ -64,6 +66,11 @@ START_FROM = (
     'crate::fill',
     'crate::file_end::finish_positioned_hash',
 )
+OUTPUT_ROOTS = (
+    'crate::output::OutBuf::check_poison', 'crate::output::write_all_with',
+    'crate::output::write_all_stdout', 'crate::output::encode_hex_stack',
+    'crate::output::filepath_to_string', 'crate::output::write_formatted_line', 'crate::output::print_hash_output',
+)
 
 LINUX_ROOTS = ('crate::file_end::cached_then_plain', 'crate::file_end::hash_small_sequential')
 
@@ -73,10 +80,7 @@ OPAQUE = (
     'crate::file_end::read_capped_with',
     'crate::file_end::pread_at',
     'crate::update_from_counted',
-    'crate::output::_::check_poison',
-    'crate::output::write_all_stdout',
     'crate::output::escape_terminal_text',
-    'crate::output::encode_hex_stack',
     'crate::err::_::fmt',
     'std::io::error::Error',
     'alloc::io::error::_',
@@ -86,9 +90,10 @@ OPAQUE = (
     'blake3_servil_core::_',
 )
 
-MODULES = ('Contract', 'Dispatch', 'Verdict', 'Output', 'Check', 'Order', 'Outboard',
+MODULES = ('Contract', 'Dispatch', 'Verdict', 'Hex', 'Layout', 'Output', 'Check', 'Order', 'Outboard',
            'Window', 'Emission', 'Buffered', 'Packet', 'ReadTrace', 'Fill', 'ReadBack',
-           'Capped', 'Promote', 'FileResult', 'Claims')
+           'Capped', 'Promote', 'FileResult', 'Writes', 'WriteTrace', 'Stdout', 'Printer',
+           'Receipt', 'Drain', 'Delivery', 'FileOutput', 'Claims')
 LINUX_MODULES = ('LinuxRead', 'LinuxEof', 'LinuxClaims')
 
 CLAIMS = (
@@ -188,6 +193,40 @@ CLAIMS = (
     'B3sumVerify.Input.partial_never_matches',
     'B3sumVerify.Input.reported',
     'B3sumVerify.Input.possible',
+    'B3sumVerify.Hex.alphabet',
+    'B3sumVerify.Hex.split_byte',
+    'B3sumVerify.Hex.step',
+    'B3sumVerify.Hex.encoded',
+    'B3sumVerify.check_poison_exact',
+    'B3sumVerify.hex_request',
+    'B3sumVerify.Writes.Trace.account',
+    'B3sumVerify.Writes.Trace.last',
+    'B3sumVerify.Writes.empty',
+    'B3sumVerify.Writes.request',
+    'B3sumVerify.Writes.exact_writes',
+    'B3sumVerify.Writes.returned',
+    'B3sumVerify.Writes.completes',
+    'B3sumVerify.Stdout.descriptor',
+    'B3sumVerify.Stdout.nonnegative',
+    'B3sumVerify.Stdout.exact_stdout',
+    'B3sumVerify.Stdout.writes_all',
+    'B3sumVerify.Stdout.flush',
+    'B3sumVerify.Stdout.failure',
+    'B3sumVerify.Layout.filepath',
+    'B3sumVerify.Layout.layout',
+    'B3sumVerify.Layout.formatted',
+    'B3sumVerify.Layout.print',
+    'B3sumVerify.Layout.hash_record',
+    'B3sumVerify.Layout.queued',
+    'B3sumVerify.Delivery.Reports.account',
+    'B3sumVerify.Delivery.Reports.full',
+    'B3sumVerify.Delivery.close_put',
+    'B3sumVerify.Delivery.collect',
+    'B3sumVerify.Delivery.fatal',
+    'B3sumVerify.Delivery.successful',
+    'B3sumVerify.Delivery.hash_to_stdout',
+    'B3sumVerify.Input.printed',
+    'B3sumVerify.Input.printable',
 )
 LINUX_CLAIMS = (
     'B3sumVerify.Cache.full',
@@ -264,6 +303,33 @@ DEFINITIONS = (
     'B3sumVerify.Input.Correct',
     'B3sumVerify.Input.report',
     'B3sumVerify.Input.Suffix',
+    'b3sum_api.output.OutBuf.check_poison',
+    'b3sum_api.output.write_all_with',
+    'b3sum_api.output.write_all_with_loop',
+    'b3sum_api.output.write_all_with_loop.body',
+    'b3sum_api.output.write_all_stdout',
+    'b3sum_api.output.write_all_stdout.closure.Insts.CoreOpsFunctionFnMutTupleShared1SliceU8ResultUsizeError.call_mut',
+    'b3sum_api.output.encode_hex_stack',
+    'b3sum_api.output.encode_hex_stack_loop',
+    'b3sum_api.output.encode_hex_stack_loop.body',
+    'b3sum_api.output.encode_hex_stack.HEX',
+    'b3sum_api.output.filepath_to_string',
+    'b3sum_api.output.write_formatted_line',
+    'b3sum_api.output.print_hash_output',
+    'b3sum_api.output.print_hash_output.closure.Insts.CoreOpsFunctionFnOnceTupleMut5OutBufResultTupleError.call_once',
+    'b3sum_api.libc.unix.write',
+    'b3sum_api.core.slice.Slice.as_ptr',
+    'b3sum_api.core.ptr.const_ptr.RawPtrConstT.cast',
+    'b3sum_api.alloc.io.error.Error.new',
+    'B3sumVerify.c2spDigest',
+    'B3sumVerify.encodeHex',
+    'B3sumVerify.Stdout.call',
+    'B3sumVerify.Layout.Visible',
+    'B3sumVerify.Layout.record',
+    'B3sumVerify.Layout.put',
+    'B3sumVerify.Delivery.Receipt',
+    'B3sumVerify.Delivery.Settles',
+    'B3sumVerify.Delivery.emit',
 )
 LINUX_DEFINITIONS = (
     'b3sum_api.file_end.cached_then_plain',
@@ -312,15 +378,15 @@ open Aeneas Aeneas.Std Result b3sum_api B3sumVerify
     ∀ [B3sumRuntime] (ch : Char),
       output.is_terminal_hazard ch = ok (isHazardCodePoint ch.toNat))
 #check (outbuf_poisoned_refuses_flush :
-    ∀ [rt : B3sumRuntime], HostContract rt →
+    ∀ [FileCalls],
       ∀ (ob : output.OutBuf), ob.poisoned = true →
         ∃ e, output.OutBuf.flush ob = ok (.Err e, ob))
 #check (outbuf_poisoned_refuses_write :
-    ∀ [rt : B3sumRuntime], HostContract rt →
+    ∀ [FileCalls],
       ∀ (ob : output.OutBuf), ob.poisoned = true → ∀ (data : S U8),
         ∃ e, output.OutBuf.write_bytes ob data = ok (.Err e, ob))
 #check (write_hash_text_c2sp :
-    ∀ [rt : B3sumRuntime], Blake3Contract rt → HostContract rt →
+    ∀ [FileCalls] [rt : B3sumRuntime], Blake3Contract rt →
       ∀ (h : blake3_servil_core.Hash) (a : Args) (len seek : U64) (fmt : args.OutputFormat),
         a.command = .Hash len seek fmt → len.val ≤ 32 →
         ∀ (ob : output.OutBuf), ob.poisoned = false →
@@ -334,24 +400,23 @@ open Aeneas Aeneas.Std Result b3sum_api B3sumVerify
         ∃ r : U8, check.hex_half_byte b = ok (.Ok r) ∧ r.val = n ∧ r.val < 16) ∧
       (decodeLowerHex b.val = none → ∃ e, check.hex_half_byte b = ok (.Err e)))
 #check (end_to_end_hash_and_check_c2sp :
-    ∀ [rt : B3sumRuntime], Blake3Contract rt → HostContract rt →
+    ∀ [FileCalls] [rt : B3sumRuntime], Blake3Contract rt → HostContract rt →
       ∀ (mode : blake3_servil_core.Mode) (input : S U8)
         (display : Str) (expected : blake3_servil_core.Hash)
         (a : Args), a.command = .Check true →
         ∀ (out : output.OutBuf), out.poisoned = false → out.flush_each_line = false →
         (∃ s : Str, rt.escape_terminal_text display false = ok (.Borrowed s) ∧
           out.buf.val.length + s.val.length + 9 ≤ 32768) →
-        (∀ s : S U8, rt.write_all_stdout s = ok (s.len, .Ok ())) →
         ∃ (accepted : Bool) (out' : output.OutBuf),
           (do let found ← hash_slice_32 mode input
               check.emit_checked_result display expected (.Ok found) a out) = ok (.Ok accepted, out') ∧
           (accepted = true ↔ expected.val.map byte = c2spDigest mode input.val))
 #check (report_error_never_true :
-    ∀ [B3sumRuntime] (d : Str) (expected : blake3_servil_core.Hash) (e : err.Error)
+    ∀ [FileCalls] [B3sumRuntime] (d : Str) (expected : blake3_servil_core.Hash) (e : err.Error)
       (a : Args) (o last : output.OutBuf),
         check.emit_checked_result d expected (.Err e) a o ≠ ok (.Ok true, last))
 #check (hash_report_c2sp :
-    ∀ [rt : B3sumRuntime], Blake3Contract rt →
+    ∀ [FileCalls] [rt : B3sumRuntime], Blake3Contract rt →
       ∀ (mode : blake3_servil_core.Mode) (input : S U8) (d : Str) (expected : blake3_servil_core.Hash)
         (a : Args) (o last : output.OutBuf) (b : Bool),
         (do let found ← hash_slice_32 mode input
@@ -372,6 +437,46 @@ open Aeneas Aeneas.Std Result b3sum_api B3sumVerify
         ∀ (xs : List (S U8)) (x : S U8) (ys : List (S U8)) (s t : T) (err : core.io.error.Error),
           chunks cap r len.val = xs ++ x :: ys → Sent f e xs s → f.call_mut s x = ok (.Err err,t) →
           output.for_each_output_block cap f r len e = ok (.Err (.Io err)))
+#check (Hex.encoded :
+    ∀ src dst : S U8, dst.val.length = 2 * src.val.length →
+      ∃ out, output.encode_hex_stack src dst = ok out ∧ out.val.length = dst.val.length ∧
+        out.val.map byte = encodeHex (src.val.map byte))
+#check (Writes.exact_writes :
+    ∀ [FileCalls] {R : Type} (d : Writes.Write R) (s : R) (b : S U8) (w : Usize) (z : Writes.IORes Unit),
+      output.write_all_with d b s = ok (w,z) ↔
+      ∃ data, Writes.Trace d.call_mut s b data z ∧ w.val = data.length)
+#check (Stdout.exact_stdout :
+    ∀ [FileCalls] (b : S U8) (w : Usize) (z : Writes.IORes Unit),
+      output.write_all_stdout b = ok (w,z) ↔
+      ∃ data, Writes.Trace Stdout.call () b data z ∧ w.val = data.length)
+#check (Delivery.Reports.account :
+    ∀ [FileCalls] {expected paid : List UInt8} {z : Layout.Reply}, Delivery.Reports expected paid z →
+      paid <+: expected ∧ (z = .Ok () ↔ paid = expected))
+#check (Delivery.hash_to_stdout :
+    ∀ [FileCalls] [rt : B3sumRuntime], Blake3Contract rt → ∀ (m : blake3_servil_core.Mode) (input : S U8)
+      (pool : Bool), rt.use_pool_for input.len = ok pool →
+      ∀ (a : Args) (len : U64) (fmt : args.OutputFormat) (p : std.path.Path) (v : Layout.Name),
+      a.command = .Hash len 0#u64 fmt → len.val ≤ 32 → (Layout.named fmt → Layout.Visible p v) →
+      ∀ o : output.OutBuf, o.poisoned = false → o.buf.val.length ≤ 32768 →
+      32768 + (Layout.record fmt v ((c2spDigest m input.val).take len.val)).length ≤ UScalar.max .Usize →
+      Args.is_standard_32 a = ok true ∧ ∃ h, hash_slice_32 m input = ok h ∧
+        Delivery.Settles o (Layout.record fmt v ((c2spDigest m input.val).take len.val)) (Delivery.emit h p a o))
+#check (Input.printed :
+    ∀ [rt : B3sumRuntime] [FileCalls], Blake3Contract rt →
+      ∀ (m : Input.Mode) (f : Input.File) (buf endBuf : Input.Buffer) (eof seq pool : Bool)
+        (more : List U8) (after : Input.File),
+        file_end.pread_rest_capped f buf 4194304#usize = ok (.Ok (eof,seq),f,endBuf) →
+        rt.use_pool_for endBuf.deref.len = ok pool → Input.Suffix m f endBuf eof seq more after →
+        endBuf.deref.val.length + more.length < 2^64 →
+        ∀ (a : Args) (len : U64) (fmt : args.OutputFormat) (p : std.path.Path) (v : Layout.Name),
+        a.command = .Hash len 0#u64 fmt → len.val ≤ 32 → (Layout.named fmt → Layout.Visible p v) →
+        ∀ o : output.OutBuf, o.poisoned = false → o.buf.val.length ≤ 32768 →
+        32768 + (Layout.record fmt v ((c2spDigest m (endBuf.deref.val ++ more)).take len.val)).length
+          ≤ UScalar.max .Usize →
+        ∃ ans, file_end.finish_positioned_hash m f buf = ok (.Ok ans,after,endBuf) ∧
+          Input.Correct m (endBuf.deref.val ++ more) seq ans ∧
+          Delivery.Settles o (Layout.record fmt v ((c2spDigest m (endBuf.deref.val ++ more)).take len.val))
+            (Delivery.emit ans.hash p a o))
 #check (Packet.exact_reads :
     ∀ [files : FileCalls] {R : Type} {d : Packet.Read R} (live : R → Prop) (r : R) (b : S U8),
       live r → Packet.Honors d live (Packet.floorSize files.minimum.val b.val.length) →
@@ -496,6 +601,8 @@ def pinned(env, aeb, leanbin):
     assert AENEAS in aeneas, aeneas
     lean = run([str(leanbin / 'lean'), '--version'], env=env)
     assert LEAN in lean, lean
+    for tool in ('leanexport', *certificate.CHECKERS):
+        assert (leanbin / tool).is_file(), f'missing pinned Lean tool: {tool}'
     spec = VER / 'spec' / 'Blake3.lean'
     got = sha256(spec.read_bytes()).hexdigest()
     assert got == SPEC_SHA256, f'spec/Blake3.lean sha256 mismatch: {got}'
@@ -505,12 +612,10 @@ def pinned(env, aeb, leanbin):
 def check_axioms(text, expected):
     seen = {}
     for line in text.splitlines():
-        m = re.match(r"'([^']+)' depends on axioms: \[([^\]]*)\]", line)
+        m = re.fullmatch(r"'([^']+)' (?:depends on axioms: \[([^\]]*)\]|does not depend on any axioms)", line)
         if m:
-            seen[m.group(1)] = {x.strip() for x in m.group(2).split(',') if x.strip()}
-        elif 'does not depend on any axioms' in line:
-            name = line.split("'")[1]
-            seen[name] = set()
+            assert m[1] not in seen, 'duplicate axiom report: ' + m[1]
+            seen[m[1]] = {x.strip() for x in (m[2] or '').split(',') if x.strip()}
     assert tuple(seen) == expected, f'wrong axiom reports: {set(expected) ^ set(seen)}'
     for c in expected:
         bad = seen[c] - certificate.AXIOMS
@@ -526,6 +631,7 @@ def norm_funs(text: str) -> list[str]:
     text = re.sub(r'lift \(Std\.(?:U8|Usize|U64)\.wrapping_(add|sub|mul) ([\w#.]+|«at») ([\w#.]+)\)',
                   checked, text)
     text = text.replace('then ok (Std.U16.wrapping_add u 32#u16)', 'then u + 32#u16')
+    text = text.replace('lift (Std.U8.wrapping_shr b (IScalar.hcast .U32 4#i32))', 'b >>> 4#i32')
     assert 'wrapping_' not in text, 'unaudited wrapping arithmetic'
     # The same then-branch fits on the previous line in dev only.
     return [s.strip() for s in text.replace('then let i ← b - 48#u8', 'then\nlet i ← b - 48#u8').splitlines()]
@@ -542,10 +648,15 @@ def check_profile_delta(dev_dir: Path, rel_dir: Path, target: str) -> dict:
     assert dev_massert == 0 and rel_massert == 0, f'unexpected massert counts dev={dev_massert} rel={rel_massert}'
     rel_wrap = rf.count('wrapping_')
     dev_wrap = df.count('wrapping_')
-    expected = 39 if linux(target) else 37
+    expected = 44 if linux(target) else 42
     assert dev_wrap == 0 and rel_wrap == expected, f'unexpected wrapping op counts dev={dev_wrap} rel={rel_wrap}'
-    # Check the XOF and input sites explicitly, including integer widths.
+    # Check the output, XOF and input sites explicitly, including integer widths.
     for site, count in (
+        ('let written1 ← lift (Std.Usize.wrapping_add written n1)', 1),
+        ('let i1 ← lift (Std.U8.wrapping_shr b (IScalar.hcast .U32 4#i32))', 1),
+        ('let i4 ← lift (Std.Usize.wrapping_mul 2#usize i)', 1),
+        ('let i8 ← lift (Std.Usize.wrapping_mul 2#usize i)', 1),
+        ('let i9 ← lift (Std.Usize.wrapping_add i8 1#usize)', 1),
         ('let len1 ← lift (Std.U64.wrapping_sub len i2)', 1),
         ('let i2 ← lift (Std.U64.wrapping_add i1 val)', 1),
         ('let i4 ← lift (Std.U64.wrapping_add i3 val)', 1),
@@ -554,9 +665,15 @@ def check_profile_delta(dev_dir: Path, rel_dir: Path, target: str) -> dict:
         ('let at1 ← lift (Std.Usize.wrapping_add «at» i)', 2 if linux(target) else 0),
     ):
         assert rf.count(site) == count, (site, count)
-    # Release recomputes a few temporaries in `write_hash_text` and
-    # `outboard.node`. Only coalesce these exact instruction sequences.
+    # Release recomputes a few temporaries in the hex encoder, the
+    # digest writer and outboard.node. Coalesce only these exact sequences.
     rf_cse = rf.replace(
+        '    let i8 ← lift (Std.Usize.wrapping_mul 2#usize i)\n'
+        '    let i9 ← lift (Std.Usize.wrapping_add i8 1#usize)\n'
+        '    let s ← Slice.update dst1 i9 i7\n',
+        '    let i8 ← i4 + 1#usize\n'
+        '    let s ← Slice.update dst1 i8 i7\n',
+    ).replace(
         '  let i2 ← lift (Std.Usize.wrapping_mul 2#usize take)\n'
         '  let s3 ←\n'
         '    core.array.Array.index (core.ops.index.IndexSlice\n'
@@ -608,13 +725,14 @@ def check_profile_delta(dev_dir: Path, rel_dir: Path, target: str) -> dict:
         'release_massert': rel_massert,
         'dev_wrapping_ops': dev_wrap,
         'release_wrapping_ops': rel_wrap,
-        'audited_delta': f'wrapping_add/sub/mul and repeated temporaries ({rel_wrap} sites release, {dev_wrap} dev)',
+        'audited_delta': f'wrapping_add/sub/mul/shr and repeated temporaries ({rel_wrap} sites release, {dev_wrap} dev)',
     }
 
 
 def input_digest() -> str:
     paths = [ROOT / n for n in ('Cargo.lock', 'Cargo.toml', 'build.rs', 'build_version.rs')]
-    paths += list((ROOT / 'src').rglob('*.rs')) + list(VER.rglob('*.lean')) + [VER / 'check.py']
+    paths += list((ROOT / 'src').rglob('*.rs')) + list(VER.rglob('*.lean'))
+    paths += [VER / script for script in ('check.py', 'certificate.py', 'run.py', 'output_lower.py', 'controls.py', 'examples.py')]
     entries = {p.relative_to(ROOT).as_posix(): sha256(p.read_bytes()).hexdigest() for p in paths if p.is_file()}
     return sha256(json.dumps(entries, sort_keys=True).encode()).hexdigest()
 
@@ -641,7 +759,9 @@ def check_llbc(path: Path, target: str, prof: str, source: Path) -> dict:
 
 
 def bind_funs(raw: str) -> str:
-    """Insert the service parameters and qualify two shadowed names. No body edits."""
+    """Bind services, mutable callback shapes and the mixed-width shift.
+    Keep a byte-exact inverse. Do not replace wrapping by checked arithmetic.
+    """
     marker = f'namespace {NS}\n'
     extra = 'variable [rt : B3sumRuntime] [files : FileCalls]\n'
     assert raw.count(marker) == 1 and extra not in raw
@@ -654,7 +774,32 @@ def bind_funs(raw: str) -> str:
         lead = '\n' + ' ' * indent
         assert text.count(lead + ident) == 1
         text = text.replace(lead + ident, lead + qualified)
-    assert text.replace(qualified, ident).replace(extra, '') == raw
+    # In the printer, the parameter `args` shadows its module too.
+    pattern = '| args.OutputFormat.'
+    scoped = '| ' + NS + '.args.OutputFormat.'
+    assert text.count(pattern) == 2 and scoped not in raw
+    text = text.replace(pattern, scoped)
+    # The formatter passes &mut OutBuf. Use the exact two-part return
+    # already present in the generated closure and in each call site.
+    callback = 'core.ops.function.FnOnce '
+    loan = 'BorrowOnce '
+    assert loan not in raw
+    for closure in ('T0', 'output.print_hash_output.closure'):
+        suffix = closure + ' output.OutBuf'
+        assert text.count(callback + suffix) == 1
+        text = text.replace(callback + suffix, loan + suffix)
+    assert text.count('coreopsfunctionFnOnceT0TupleMut0OutBufResultTupleErrorInst.call_once') == 5
+    # U8.wrapping_shr requires a U32 count. Retain the actual Rust I32
+    # operand and make the low-bit conversion explicit for release only.
+    shift = r'Std\.U8\.wrapping_shr b '
+    before = 'Std.U8.wrapping_shr b '
+    prefix = before + '(IScalar.hcast .U32 '
+    assert prefix not in raw
+    text, n = re.subn(shift + r'(\d+#i32)\)', prefix + r'\1))', text)
+    assert n == text.count('wrapping_shr') and n <= 1
+    restored = re.sub(re.escape(prefix) + r'(\d+#i32)\)\)', before + r'\1)', text)
+    restored = restored.replace(loan, callback).replace(scoped, pattern)
+    assert restored.replace(qualified, ident).replace(extra, '') == raw
     return text
 
 
@@ -671,6 +816,57 @@ def check_readers(raw: str) -> None:
         ('_', 'file_end.PreadReader.Insts.AllocIoReadRead', 'reader'),
     ], f'review reader writebacks: {calls}'
     assert raw.count('read := Mut0R.Insts.AllocIoReadRead.read readReadInst') == 1
+
+
+def output_shapes(raw: str) -> None:
+    """Check the shape of each loan, not the byte counts, fd, literal
+    values or argument order to be proved by Lean. No pointer may be
+    used as an integer or escape the modeled write call.
+    """
+    text = ' '.join(re.sub(r'/-.*?-/', '', raw, flags=re.S).split())
+    assert not re.search(r'\b(?:sorry|axiom|admit|unsafe|opaque|native_decide)\b', text)
+    count = 'coreopsfunctionFnOnceT0TupleMut0OutBufResultTupleErrorInst.call_once'
+    replies = re.findall(r'let \(r\d*, out\d+\) ← ' + re.escape(count) + r' write_digest out\d*\b', text)
+    assert len(replies) == text.count(count) == 5, 'review digest writebacks'
+    assert text.count('(tupled_args : output.OutBuf) : Result ((core.result.Result Unit err.Error) × output.OutBuf)') == 1
+    assert text.count('alloc.io.error.Error.new ') == 2 and text.count('std.path.Path.to_string_lossy ') == 1
+    for symbol in ('core.slice.Slice.as_ptr', 'core.ptr.const_ptr.RawPtrConstT.cast', 'libc.unix.write'):
+        assert text.count(symbol) == 1, symbol
+    fn = text.split('output.write_all_stdout.closure.Insts.CoreOpsFunctionFnMutTupleShared1SliceU8ResultUsizeError.call_mut ', 1)[1]
+    fn = fn.split('def ', 1)[0]
+    assert 'let p ← core.slice.Slice.as_ptr tupled_args let p1 ← core.ptr.const_ptr.RawPtrConstT.cast core.ffi.c_void p ' in fn
+    assert re.search(r'let rc ← libc\.unix\.write \S+ p1 \S+ ', fn)
+    assert len(re.findall(r'\bp1?\b', fn)) == 4, 'review pointer uses'
+
+
+def external_templates(folder: Path, target: str) -> dict:
+    """Review additions and changes to any external signature. The
+    templates contain axioms: they are checked here but never imported.
+    Ignore comments (incl. line numbers and toolchain install paths).
+    """
+    expected = {
+        'TypesExternal_Template.lean': 'd3e2c6cf557645205a4d560cf03309364abb1aee1e925a37a2f4e00c3dec17b2',
+        'FunsExternal_Template.lean': ('f120dcee51ffeb16e281aa077f42ffb09c6c662ed18c93b6516c1b3658502ce6'
+                                       if linux(target) else
+                                       '6247199140086159e33749f32bc224eaa0307f4771e009cdb9d6297e016a3b44'),
+    }
+    assert {p.name for p in folder.glob('*_Template.lean')} == set(expected)
+    for file, want in expected.items():
+        body = re.sub(r'/-.*?-/', '', (folder / file).read_text(), flags=re.S)
+        got = sha256(' '.join(body.split()).encode()).hexdigest()
+        assert got == want, f'review {file}: {got}'
+    return expected
+
+
+def output_sources(folder: Path) -> None:
+    meta = json.loads((folder / 'translation.json').read_bytes())
+    assert (meta['charon_version'], meta['aeneas_version'], meta['crate']) == (CHARON, AENEAS, 'b3sum')
+    funcs = [f for f in meta['functions'] if f['is_local'] and f['source']['file'] == 'src/output.rs']
+    assert [f['lean_name'] for f in funcs if f['is_opaque']] == ['output.escape_terminal_text']
+    translated = [f['lean_name'] for f in funcs if f['lean_file'] == 'Funs.lean' and not f['is_opaque']]
+    for root in OUTPUT_ROOTS:
+        symbol = root.replace('crate::', NS + '.').replace('::', '.')
+        assert translated.count(symbol) == 1, symbol
 
 
 def proof_order(target: str, stop_after: str | None = None) -> tuple[str, ...]:
@@ -695,19 +891,19 @@ def proof_order(target: str, stop_after: str | None = None) -> tuple[str, ...]:
 def verify_profile(prof: str, target: str, out_dir: Path, src_root: Path, env: dict, aeb: Path, leanbin: Path, *, stop_after: str | None = None):
     w = out_dir / prof
     w.mkdir(parents=True)
-    for d in ('raw', 'gen/B3sum', 'obj/B3sum', 'obj/spec'):
+    for d in ('raw', 'adapted', 'gen/B3sum', 'obj/B3sum', 'obj/spec'):
         (w / d).mkdir(parents=True)
     target_dir = out_dir / 'cargo-target'
     c_env = dict(env, CARGO_TARGET_DIR=str(target_dir))
     charon_cmd = [
         'charon', 'cargo', '--sysroot', 'default', '--preset=aeneas',
-        '--dest-file', str(w / 'b3sum.llbc'),
+        '--no-dedup-serialized-ast', '--dest-file', str(w / 'b3sum.llbc'),
     ]
     if target != default_target():
         # Still run all rustc passes. Cross-checking the binary crate's
         # *source* on another host does not require a foreign linker.
         charon_cmd += ['--rustc-arg=-Zno-link']
-    roots = START_FROM + (LINUX_ROOTS if linux(target) else ())
+    roots = START_FROM + (LINUX_ROOTS if linux(target) else ()) + OUTPUT_ROOTS
     for s in roots:
         charon_cmd += ['--start-from', s]
     for o in OPAQUE:
@@ -719,21 +915,27 @@ def verify_profile(prof: str, target: str, out_dir: Path, src_root: Path, env: d
         charon_cmd.append('--release')
     run(charon_cmd, cwd=src_root, env=c_env, out=w / 'charon.log', timeout=180)
     inputs = check_llbc(w / 'b3sum.llbc', target, prof, src_root)
+    # Aeneas derives its Lean module prefix from the LLBC basename.
+    adapted = w / 'adapted/b3sum.llbc'
+    edits = output_lower.adapt(w / 'b3sum.llbc', adapted)
 
     translated = run([
         'aeneas', '-backend', 'lean', '-namespace', NS, '-split-files',
         '-no-progress-bar', '-emit-json', '-max-heartbeats', '8000000',
         '-max-recdepth', '16000', '-print-error-emitters', '-filter-trait-methods',
-        '-dest', str(w / 'raw'), str(w / 'b3sum.llbc'),
+        '-dest', str(w / 'raw'), str(adapted),
     ], cwd=src_root, env=c_env, out=w / 'aeneas.log', timeout=120)
 
     assert 'partial file' not in translated and '[Error' not in re.sub(r'\033\[[0-9;]*m', '', translated)
+    output_sources(w / 'raw')
+    templates = external_templates(w / 'raw', target)
     shutil.copy2(VER / 'B3sum' / 'TypesExternal.lean', w / 'gen' / 'B3sum' / 'TypesExternal.lean')
     shutil.copy2(VER / 'B3sum' / 'FunsExternal.lean', w / 'gen' / 'B3sum' / 'FunsExternal.lean')
 
     shutil.copy2(w / 'raw/Types.lean', w / 'gen/B3sum/Types.lean')
     raw = (w / 'raw/Funs.lean').read_text()
     check_readers(raw)
+    output_shapes(raw)
     (w / 'gen/B3sum/Funs.lean').write_text(bind_funs(raw))
 
     libs = [str(w / 'obj'), str(aeb / '.lake/build/lib/lean')]
@@ -774,6 +976,8 @@ def verify_profile(prof: str, target: str, out_dir: Path, src_root: Path, env: d
         'profile': prof,
         'target': target,
         'inputs': inputs,
+        'output_lower': edits,
+        'external_templates': templates,
         'claims': len(claims),
         'axioms': axioms,
         'funs_sha256': sha256((w / 'gen' / 'B3sum' / 'Funs.lean').read_bytes()).hexdigest(),
@@ -793,6 +997,9 @@ def verify_profile(prof: str, target: str, out_dir: Path, src_root: Path, env: d
         digest = sha256(ndjson.read_bytes()).hexdigest()
         replay_info = certificate.replay(ndjson, digest, claims, defs_for(target))
         rec['certificate'] = replay_info
+        rec['examples'] = examples.verify(run, default_target(), prof, src_root, w, leanbin, l_env)
+        print(f'[b3sum-verify] {prof}: {rec["examples"]["rows"]} actual CLI comparisons '
+              f'on host {rec["examples"]["host"]}', flush=True)
     return rec
 
 
@@ -814,6 +1021,9 @@ def main():
         print(f'[b3sum-verify] verifying {prof} ({target})...', flush=True)
         results[prof] = verify_profile(prof, target, out_dir, ROOT, env, aeb, leanbin)
     assert results['dev']['inputs'] == results['release']['inputs']
+    assert results['dev']['examples'] == results['release']['examples']
+    for key in ('hex', 'delimiter', 'error_sites'):
+        assert results['dev']['output_lower'][key] == results['release']['output_lower'][key], key
     delta = check_profile_delta(out_dir / 'dev', out_dir / 'release', target)
     assert inputs == input_digest(), 'verification inputs changed during run'
     summary = {
@@ -826,7 +1036,8 @@ def main():
         'profiles': results,
     }
     (out_dir / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')
-    print(f'[b3sum-verify] PASS: {summary["claims"]} claims, {summary["definitions"]} defs replayed on dev+release ({target})')
+    print(f'[b3sum-verify] PASS: {summary["claims"]} claims, {summary["definitions"]} defs, '
+          f'both kernel replays on dev+release ({target})')
 
 
 if __name__ == '__main__':

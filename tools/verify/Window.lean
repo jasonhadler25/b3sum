@@ -106,7 +106,7 @@ theorem reader_consistent :
   exact ⟨rt', ⟨hb.hash_with_exact,hb.hasher_new_exact,hb.hasher_update_exact,hb.hasher_update_mt_exact,
     hb.hasher_finalize_exact,hb.hash_as_bytes_exact,hb.hash_eq_exact,hb.cv_as_bytes_exact,
     hb.last_cv_as_bytes_exact,hb.parent_cvs_exact,hb.last_parent_cv_exact,hb.root_hash_exact⟩,
-    ⟨hh.use_pool_total,hh.check_poison_exact,hh.encode_hex_exact,hh.escape_total,hh.format_total⟩,
+    ⟨hh.use_pool_total,hh.escape_total,hh.format_total⟩,
     ⟨fun _ _ _ _ => rfl⟩⟩
 
 end B3sumVerify

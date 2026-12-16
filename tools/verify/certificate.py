@@ -5,6 +5,7 @@
 Does NOT run Cargo, Lean elaboration or scripts from the proof's directory.
 This checks a particular proof, not its source correspondence or a binary.
 """
+from array import array
 from hashlib import sha256
 import json
 import os
@@ -14,19 +15,112 @@ import sys
 
 LEAN = '611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9'
 AXIOMS = {'Classical.choice', 'Quot.sound', 'propext'}
+CHECKERS = ('leanchecker', 'leanchecker-paranoid')
+
+# Syntactic paths through the actual exported terms. Neither a similarly
+# named theorem nor an unrelated definition in the same export suffices.
+HEX = ('b3sum_api.output.encode_hex_stack', 'b3sum_api.output.encode_hex_stack_loop.body',
+       'b3sum_api.output.encode_hex_stack.HEX', 'B3sumVerify.encodeHex')
+WRITER = ('b3sum_api.output.write_all_with', 'b3sum_api.output.write_all_with_loop.body',
+          'B3sumVerify.Writes.Trace', 'B3sumVerify.Writes.request')
+STDOUT = ('b3sum_api.output.write_all_stdout', 'b3sum_api.libc.unix.write', 'FileCalls.write',
+          'B3sumVerify.Stdout.descriptor', 'B3sumVerify.Writes.exact_writes') + WRITER
+PRINT = ('b3sum_api.output.print_hash_output', 'b3sum_api.output.write_formatted_line',
+         'b3sum_api.output.filepath_to_string', 'b3sum_api.output.write_hash_text',
+         'B3sumVerify.Layout.record', 'B3sumVerify.Layout.formatted', 'B3sumVerify.Layout.captured',
+         'B3sumVerify.Hex.encoded') + HEX
+C2SP = ('B3sumVerify.c2spDigest', 'Blake3.hash', 'Blake3.keyed_hash', 'Blake3.derive_key',
+        'Blake3.blake3', 'Blake3.BLAKE3_COMPRESS')
+DELIVERY = PRINT + STDOUT + C2SP + ('B3sumVerify.Delivery.collect', 'B3sumVerify.Delivery.Reports',
+    'B3sumVerify.Delivery.close_put', 'B3sumVerify.Stdout.exact_stdout',
+    'b3sum_api.output.OutBuf.write_bytes', 'b3sum_api.output.OutBuf.flush',
+    'b3sum_api.output.OutBuf.check_poison', 'b3sum_api.output.OutBuf.finish_line')
+PATHS = {
+    'B3sumVerify.Hex.encoded': HEX + ('B3sumVerify.Hex.step', 'B3sumVerify.Hex.split_byte'),
+    'B3sumVerify.write_hash_text_c2sp': HEX + ('B3sumVerify.hex_request', 'B3sumVerify.Hex.encoded'),
+    'B3sumVerify.Writes.exact_writes': WRITER,
+    'B3sumVerify.Stdout.exact_stdout': STDOUT,
+    'B3sumVerify.Stdout.failure': STDOUT + ('B3sumVerify.Stdout.flush', 'B3sumVerify.check_poison_exact',
+        'B3sumVerify.outbuf_poisoned_refuses_flush', 'B3sumVerify.outbuf_poisoned_refuses_write'),
+    'B3sumVerify.Layout.print': PRINT,
+    'B3sumVerify.Layout.queued': PRINT + C2SP + ('b3sum_api.hash_slice_32', 'B3sumVerify.hash_on_choice'),
+    'B3sumVerify.Delivery.hash_to_stdout': DELIVERY + ('b3sum_api.hash_slice_32',
+        'b3sum_api.Args.is_standard_32', 'B3sumVerify.hash_on_choice'),
+    'B3sumVerify.Input.printed': DELIVERY + ('B3sumVerify.Input.finish', 'B3sumVerify.Input.promoted',
+        'b3sum_api.file_end.finish_positioned_hash', 'b3sum_api.update_from_counted'),
+    'B3sumVerify.Input.printable': ('B3sumVerify.Input.printed', 'B3sumVerify.Input.replies',
+                                   'B3sumVerify.runtime_consistent'),
+    'B3sumVerify.hash_report_c2sp': C2SP + ('b3sum_api.check.emit_checked_result', 'b3sum_api.hash_slice_32'),
+    'B3sumVerify.Input.reported': C2SP + ('b3sum_api.file_end.finish_positioned_hash',
+                                         'b3sum_api.check.emit_checked_result'),
+    'B3sumVerify.Packet.exact_reads': ('b3sum_api.fill_loop.body', 'B3sumVerify.Packet.Reads'),
+    'B3sumVerify.emit_blocks_c2sp': ('b3sum_api.output.for_each_output_block_loop.body', 'B3sumVerify.xof'),
+    'B3sumVerify.Cache.eof': ('b3sum_api.file_end.cached_then_plain_loop.body', 'B3sumVerify.Cache.Waiting'),
+}
+# Also check the actual operation, not just the theorems. Do not follow
+# theorem bodies in this traversal: proofs can mention comparison models.
+EXECUTION = {
+    'B3sumVerify.Delivery.emit': (
+        'b3sum_api.output.print_hash_output', 'b3sum_api.output.write_formatted_line',
+        'b3sum_api.output.print_hash_output.closure.Insts.CoreOpsFunctionFnOnceTupleMut5OutBufResultTupleError.call_once',
+        'b3sum_api.output.write_hash_text', 'b3sum_api.output.encode_hex_stack_loop.body',
+        'b3sum_api.output.encode_hex_stack', 'b3sum_api.output.filepath_to_string',
+        'b3sum_api.output.write_all_with',
+        'b3sum_api.output.OutBuf.write_bytes', 'b3sum_api.output.OutBuf.check_poison',
+        'b3sum_api.output.OutBuf.finish_line', 'b3sum_api.output.OutBuf.flush',
+        'b3sum_api.output.write_all_stdout', 'b3sum_api.output.write_all_with_loop.body',
+        'b3sum_api.output.write_all_stdout.closure.Insts.CoreOpsFunctionFnMutTupleShared1SliceU8ResultUsizeError.call_mut',
+        'b3sum_api.libc.unix.write', 'FileCalls.write', 'FileCalls.makeError',
+        'B3sumRuntime.b3_hash_as_bytes', 'B3sumRuntime.path_display', 'B3sumRuntime.escape_terminal_text',
+    ),
+}
+
+
+def require_paths(names, declarations, bodies, edges, policy, *, execution=False):
+    count = 0
+    for root, targets in policy.items():
+        missing = set(targets)
+        assert targets and len(missing) == len(targets) and root not in missing, root
+        if execution:
+            assert declarations[root] == 'def'
+        stack = list(bodies[root])
+        seen = {-1}
+        while stack and missing:
+            i = stack.pop()
+            if i in seen:
+                continue
+            seen.add(i)
+            if i < 0:
+                name = names[-2-i]
+                if execution and declarations.get(name) == 'thm':
+                    continue
+                missing.discard(name)
+                stack.extend(bodies.get(name, ()))
+            else:
+                stack.extend(edges[3*i:3*i+3])
+        assert not missing, f'{root}: missing dependency paths to {sorted(missing)}'
+        count += len(targets)
+    return count
 
 
 def inspect(path, claims, definitions):
     names = {0: ''}
     declarations = {}
+    bodies = {}
+    # Up to three expression edges. -1 is empty; -2-i references name i.
+    edges = array('i')
 
     def add(kind, item):
         name = names[item['name']]
         assert name and name not in declarations
         assert not item.get('isUnsafe', False) and item.get('safety', 'safe') == 'safe', name
         if kind == 'opaque':
-            assert name.startswith(('Aeneas.Std.', 'System.Platform.', 'String.Internal.', 'Lean.')), name
+            assert (name in {'System.Platform.getNumBits', 'String.Internal.append', 'Lean.opaqueId',
+                             'Aeneas.Std.core.fmt.Formatter'} or
+                    name.startswith('Aeneas.Std.wrapped._@.Aeneas.Std.Scalar.Core.')), name
         declarations[name] = kind
+        if kind in ('def', 'thm', 'opaque', 'types', 'ctors'):
+            bodies[name] = (item['type'], item.get('value', -1))
 
     with path.open('rb') as stream:
         meta = json.loads(next(stream))['meta']
@@ -38,7 +132,22 @@ def inspect(path, claims, definitions):
                 t = row.get('str') or row['num']
                 assert row['in'] not in names
                 names[row['in']] = (names[t['pre']]+'.'+str(t.get('str', t.get('i')))).lstrip('.')
-            elif 'ie' not in row and 'il' not in row:
+            elif 'ie' in row:
+                assert row.pop('ie') * 3 == len(edges)
+                (tag, e), = row.items()
+                a = b = c = -1
+                if tag == 'app':
+                    a, b = e['fn'], e['arg']
+                elif tag == 'const':
+                    a = -2 - e['name']
+                elif tag == 'proj':
+                    a, b = e['struct'], -2 - e['typeName']
+                elif tag in ('lam', 'forallE', 'letE'):
+                    a, b, c = e['type'], e['body'], e.get('value', -1)
+                else:
+                    assert tag in ('strVal', 'natVal', 'sort', 'bvar'), tag
+                edges.extend((a, b, c))
+            elif 'il' not in row:
                 (kind, item), = row.items()
                 if kind == 'inductive':
                     for part in ('types', 'ctors', 'recs'):
@@ -54,8 +163,12 @@ def inspect(path, claims, definitions):
         assert declarations.get(n) == 'thm', n
     for n in definitions:
         assert declarations.get(n) == 'def', n
-    return dict(lean=meta['lean'], declarations=len(declarations), axioms=sorted(AXIOMS),
-                claims=list(claims), definitions=sorted(set(definitions)))
+    proofs = {k: v for k, v in PATHS.items() if k in claims}
+    code = {k: v for k, v in EXECUTION.items() if k in definitions}
+    graph = names, declarations, bodies, edges
+    return dict(lean=meta['lean'], declarations=len(declarations), expressions=len(edges)//3,
+                proof_paths=require_paths(*graph, proofs), execution_paths=require_paths(*graph, code, execution=True),
+                axioms=sorted(AXIOMS), claims=list(claims), definitions=sorted(set(definitions)))
 
 
 def replay(path, expected, claims, definitions):
@@ -64,15 +177,19 @@ def replay(path, expected, claims, definitions):
     assert path.is_file() and 0 < path.stat().st_size < 512*1024*1024
     assert sha256(path.read_bytes()).hexdigest() == expected, 'wrong proof digest'
     result = inspect(path, claims, definitions)
-    tool = Path(os.environ['LEANBIN']).resolve()/'leanchecker'
+    tools = Path(os.environ['LEANBIN']).resolve()
     env = os.environ.copy()
     for name in ('LEAN_PATH', 'LEAN_SRC_PATH', 'LEAN_SYSROOT'):
         env.pop(name, None)
-    msg = subprocess.check_output(['timeout', '-k', '2s', '42s', tool, '--from-export', path.resolve()],
-                                  timeout=46, env=env, stderr=subprocess.STDOUT, text=True)
-    assert msg.strip() == 'Lean default kernel accepts the solution', msg[-1000:]
-    assert sha256(path.read_bytes()).hexdigest() == expected
-    return result | dict(sha256=expected, size=path.stat().st_size, kernel=sha256(tool.read_bytes()).hexdigest())
+    digests = {}
+    for name in CHECKERS:
+        tool = tools / name
+        msg = subprocess.check_output(['timeout', '-k', '2s', '150s', tool, '--from-export', path.resolve()],
+                                      timeout=155, env=env, stderr=subprocess.STDOUT, text=True)
+        assert msg.strip() == 'Lean default kernel accepts the solution', (name, msg[-1000:])
+        assert sha256(path.read_bytes()).hexdigest() == expected, 'export changed during replay'
+        digests[name] = sha256(tool.read_bytes()).hexdigest()
+    return result | dict(sha256=expected, size=path.stat().st_size, kernel=digests['leanchecker'], checkers=digests)
 
 
 def from_policy(path, policy, profile):

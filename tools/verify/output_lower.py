@@ -1,5 +1,6 @@
-"""Three local adaptations for Charon 0.1.341 -> Aeneas b89ab1e.
+"""Local adaptations for Charon 0.1.341 -> Aeneas b89ab1e.
 
+* Give the sole translated libc a stable crate ordinal on both hosts.
 * The two uses of the named &'static 16-byte HEX table are *only*
   reborrowed for shared indexing. Instantiate the literal initializer
   at each use. Aeneas cannot join these global loans at the loop head.
@@ -273,6 +274,44 @@ def error_boundary(crate, change):
     return users
 
 
+def libc_ordinal(crate, change):
+    """Charon may number the locked crate libc#1 instead of libc.
+    Rename only the root identifier, in both copies of each item path.
+    Never coalesce two namespaces or change references (numeric IDs).
+    """
+    def root(path):
+        node = path['Untagged']
+        while node['parent'] is not None:
+            node = node['parent']['Untagged']
+        return node['elem'].get('Ident')
+
+    roots = []
+    origins = set()
+    for entry in crate['item_names']:
+        ident = root(entry['value'])
+        if not ident or ident[0] != 'libc':
+            continue
+        (kind, i), = entry['key'].items()
+        decl = crate[{'Fun': 'fun_decls', 'Global': 'global_decls'}[kind]][i]
+        meta = decl['item_meta']
+        assert decl['def_id'] == i and not meta['is_local'] and meta['name'] == entry['value']
+        file = crate['files'][meta['span']['Untagged']['data']['file_id']]
+        origin, sep, _ = file['name']['Local'].partition('/libc-0.2.191/src/unix/')
+        assert sep and file['crate_name'] == 'libc', 'review libc source'
+        origins.add(origin)
+        roots.extend((ident, root(meta['name'])))
+
+    # write and ESPIPE (global + initializer); also RWF_NOWAIT on Linux.
+    assert len(origins) == 1 and len(roots) in (6, 10)
+    assert len(roots) == sum(n.get('Ident', [None])[0] == 'libc' for n in nodes(crate))
+    ordinal = roots[0][1]
+    assert type(ordinal) is int and ordinal in (0, 1) and all(r == ['libc', ordinal] for r in roots)
+    if ordinal:
+        for ident in roots:
+            change(ident, 1, 0)
+    return ordinal
+
+
 def adapt(source: Path, dest: Path) -> dict:
     """Fresh input with --no-dedup-serialized-ast. Keep every source
     coordinate, call, writeback and arithmetic instruction. Round-trip
@@ -289,6 +328,7 @@ def adapt(source: Path, dest: Path) -> dict:
         undo.append((obj, k, obj[k]))
         obj[k] = value
 
+    ordinal = libc_ordinal(crate, change)
     delimiter_bytes = delimiter(crate, change)
     table_bytes = inline_hex(crate, change)
     sites = error_boundary(crate, change)
@@ -299,5 +339,5 @@ def adapt(source: Path, dest: Path) -> dict:
     for obj, k, value in reversed(undo):
         obj[k] = value
     assert json.loads(raw) == doc, 'unaccounted LLBC edits'
-    return {'delimiter': delimiter_bytes, 'hex': table_bytes, 'error_sites': sites,
+    return {'libc_ordinal': ordinal, 'delimiter': delimiter_bytes, 'hex': table_bytes, 'error_sites': sites,
             'raw_sha256': sha256(raw).hexdigest(), 'adapted_sha256': sha256(translated).hexdigest()}

@@ -349,6 +349,62 @@ class TestB3sumVerify(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 check_uses()
 
+    @staticmethod
+    def libc_crate(ordinal, linux=True):
+        crate = dict(crate_name='b3sum', preset='Aeneas', files=[], item_names=[], fun_decls=[], global_decls=[])
+        paths = ['write', 'linux_like::linux_l4re_shared::ESPIPE' if linux else 'bsd::apple::ESPIPE']
+        if linux:
+            paths.append('linux_like::linux::RWF_NOWAIT')
+        for i, path in enumerate(paths):
+            tree = None
+            for part in ('libc', 'unix', *path.split('::')):
+                tree = dict(Untagged=dict(parent=tree, elem=dict(Ident=[part, ordinal if part == 'libc' else 0])))
+            src = '/cargo/registry/src/index/libc-0.2.191/src/unix/mod.rs'
+            crate['files'].append(dict(name=dict(Local=src), crate_name='libc'))
+            meta = dict(name=tree, is_local=False, span=dict(Untagged=dict(data=dict(file_id=i))))
+            for kind, section in [('Fun', 'fun_decls'), ('Global', 'global_decls')]:
+                if kind == 'Global' and path == 'write':
+                    continue
+                index = len(crate[section])
+                crate['item_names'].append(dict(key={kind: index}, value=tree))
+                crate[section].append(dict(item_meta=meta, def_id=index, operand=[1, 0, 'libc#1']))
+        return json.loads(json.dumps(crate))  # no shared paths in Charon's non-deduplicated AST
+
+    def test_numbered_libc_matches_unnumbered_without_editing_operands(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(lower, 'delimiter', return_value=[]), \
+                patch.object(lower, 'inline_hex', return_value=[]), patch.object(lower, 'error_boundary', return_value=[]):
+            raw = Path(temp) / 'in.llbc'
+            for linux in (False, True):
+                for ordinal in (1, 0):
+                    dest = Path(temp) / f'{linux}-{ordinal}.llbc'
+                    raw.write_text(json.dumps(dict(charon_version=check.CHARON, has_errors=False,
+                                                   translated=self.libc_crate(ordinal, linux))))
+                    report = lower.adapt(raw, dest)
+                    self.assertEqual(json.loads(dest.read_bytes())['translated'], self.libc_crate(0, linux))
+                    self.assertEqual(report['libc_ordinal'], ordinal)
+
+    def test_libc_rejects_collisions_and_other_origins(self):
+        for fault in ('mixed', 'split', 'foreign', 'extra', 'local', 'version', 'ordinal'):
+            crate = self.libc_crate(2 if fault == 'ordinal' else 1)
+            if fault == 'mixed':
+                for key in ('item_names', 'fun_decls'):
+                    crate[key][0] = self.libc_crate(0)[key][0]
+            elif fault == 'split':
+                crate['item_names'][0] = self.libc_crate(0)['item_names'][0]
+            elif fault == 'foreign':
+                crate['files'][1]['name']['Local'] = '/other/libc-0.2.191/src/unix/mod.rs'
+            elif fault == 'extra':
+                crate['other'] = {'Ident': ['libc', 0]}
+            elif fault == 'local':
+                crate['fun_decls'][0]['item_meta']['is_local'] = True
+            elif fault == 'version':
+                for f in crate['files']:
+                    f['name']['Local'] = '/cargo/libc-0.2.192/src/unix/mod.rs'
+            edits = []
+            with self.subTest(fault=fault), self.assertRaises(AssertionError):
+                lower.libc_ordinal(crate, lambda *edit: edits.append(edit))
+            self.assertFalse(edits)
+
     def test_llbc_adaptation_requires_accounting_and_fresh_destination(self):
         def changed(crate, change):
             change(crate, 'field', 2)
@@ -359,7 +415,7 @@ class TestB3sumVerify(unittest.TestCase):
                 patch.object(lower, 'inline_hex', return_value=[]), patch.object(lower, 'error_boundary', return_value=[]):
             raw, dest = Path(temp) / 'in.llbc', Path(temp) / 'out.llbc'
             raw.write_text(json.dumps(dict(charon_version=check.CHARON, has_errors=False,
-                                           translated=dict(crate_name='b3sum', preset='Aeneas', field=1))))
+                                           translated=dict(self.libc_crate(1), field=1))))
             receipt = lower.adapt(raw, dest)
             self.assertEqual(json.loads(dest.read_bytes())['translated']['field'], 2)
             self.assertEqual(receipt['raw_sha256'], sha256(raw.read_bytes()).hexdigest())

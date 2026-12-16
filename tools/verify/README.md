@@ -198,8 +198,15 @@ write error, changing the named-record delimiter and truncating raw output.
 
 ## From compiler output to Lean
 
-The adapter [output_lower.py](output_lower.py) makes three narrow changes
-in structured LLBC. Aeneas at the pinned revision cannot join the two
+The adapter [output_lower.py](output_lower.py) first checks that all `libc`
+paths refer to one external namespace from the same `libc-0.2.191` source
+root. Charon can call this crate `libc` or `libc#1` depending on the host.
+It records the original ordinal and normalizes just that root index to zero
+in both copies of each path. Mixed ordinals fail. No item ID, operand or
+call changes, and the same external signature pins apply on both hosts.
+
+Three further changes are local to the output code in structured LLBC.
+Aeneas at the pinned revision cannot join the two
 shared constant loans at the encoder loop head, translate the two-byte
 `Repeat`, or represent `dyn Error` in a conversion dictionary. No partial
 translation is used. For each profile keep `b3sum.llbc` as emitted with

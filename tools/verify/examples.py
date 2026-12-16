@@ -109,12 +109,88 @@ def record_cases():
     yield 'invalid-over', b'\xff' + b'x' * 1048575 + b'\n' + second, b, large
 
 
+# (actual local file, on-wire name, escape marker). The names are fixed
+# here; no path or expected answer comes from the generated fixture.
+NAMES = (
+    (' leading  and trailing ', ' leading  and trailing ', False),
+    ('q) = r  (€', 'q) = r  (€', False),
+    (r'plain\path', r'plain\path', False),
+    ('BLAKE3 (two) =  ok)', 'BLAKE3 (two) =  ok)', False),
+    ('line\nbreak', r'line\nbreak', True),
+    (r'back\slash', r'back\\slash', True),
+    ('tab\tx end', r'tab\tx\x20end', True),
+    ('money€', r'money\u{20ac}', True),
+)
+ABC = '6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85'
+
+
+def valid_lines(text: str):
+    """Both text formats and all four line endings, including EOF alone.
+    Treat two spaces as bytes, never as interchangeable whitespace.
+    """
+    cases = product(range(len(NAMES)), (False, True), (False, True), (False, True))
+    for line, (i, bsd, cr, lf) in zip(text.splitlines(), cases, strict=True):
+        index, tagged, carriage, newline, data = json.loads(line)
+        assert type(index) is int and index == i and tagged is bsd and carriage is cr and newline is lf
+        assert isinstance(data, list) and all(type(x) is int for x in data)
+        _, path, marked = NAMES[i]
+        digest = ABC if i % 2 else EMPTY.hex()
+        mark = '\\' if marked else ''
+        fields = f'BLAKE3 ({path}) = {digest}' if bsd else f'{digest}  {path}'
+        assert bytes(data) == (mark + fields + '\r' * cr + '\n' * lf).encode(), (i, bsd, cr, lf)
+        yield f'name-{i}-{int(bsd)}{int(cr)}{int(lf)}', bytes(data), (mark + path + ': OK\n').encode(), b''
+
+
+def invalid_lines():
+    """Malformed records. Check the reason for rejection too: simply
+    trying to open the wrong file and failing must not pass this check.
+    The escape-language examples test the actual decoder, not a proof of it.
+    """
+    h = EMPTY.hex()
+    length = 'Invalid hash length'
+    bad = 'Invalid hex'
+    form = 'Invalid check line format'
+    empty = 'empty file path'
+    null = 'Null character in path'
+    utf = 'Unicode replacement character in path'
+    escape = 'Invalid backslash escape'
+    hazard = 'Control or bidirectional character in check line'
+    raw, marked = h + '  ', '\\' + h + '  '
+    rows = [
+        ('short', h[:-1] + '  a', length), ('long', h + '0  a', length),
+        ('utf8-size', h[:-1] + 'ß  a', length), ('upper-first', 'A' + h[1:] + '  a', bad),
+        ('bad-low', h[:1] + 'g' + h[2:] + '  a', bad), ('upper-last', h[:-1] + 'F  a', bad),
+        ('non-ascii', h[:-2] + 'ß  a', bad), ('gnu', h + ' *a', form),
+        ('tag', 'BLAKE2 (a) = ' + h, form), ('delimiter', 'BLAKE3 (a) : ' + h, form),
+        ('empty-gnu', raw, empty), ('empty-tagged', 'BLAKE3 () = ' + h, empty), ('empty-marked', marked, empty),
+        ('nul', raw + 'a\0x', null), ('replacement', raw + 'a\ufffd', utf),
+        ('decoded-nul', marked + r'a\x00', null), ('decoded-replacement', marked + r'a\u{fffd}', utf),
+        ('zero-codepoint', marked + r'a\u{0}', null), ('unknown-escape', marked + r'a\y', escape),
+        ('surrogate', marked + r'a\u{d800}', escape), ('out-of-range', marked + r'a\u{110000}', escape),
+        ('cr-cr-lf', raw + 'a\r\r\n', hazard),
+    ]
+    for cp in [1, 9, 27, 31, 127, 128, 159, 0x61C, 0x200E, 0x200F, 0x202A, 0x202E, 0x2066, 0x2069]:
+        rows.append((f'raw-{cp:04x}', raw + 'x' + chr(cp) + 'y', hazard))
+    for label, data, error in rows:
+        yield label, data.encode(), b'', f'b3sum: {error}\nb3sum: WARNING: 1 computed checksum did NOT match\n'.encode()
+
+
 def records(binary: Path, work: Path, env: dict) -> list:
+    return transcripts(binary, work, env, {k: b'' for k in ('a', 'b', '€')}, record_cases())
+
+
+def grammar(binary: Path, text: str, work: Path, env: dict) -> list:
+    files = {path: b'abc' if i % 2 else b'' for i, (path, _, _) in enumerate(NAMES)}
+    files['a'] = b''
+    return transcripts(binary, work, env, files, [*valid_lines(text), *invalid_lines()])
+
+
+def transcripts(binary: Path, work: Path, env: dict, files: dict, cases) -> list:
     results = []
     with tempfile.TemporaryDirectory(dir=work) as tmp:
-        for name in ('a', 'b', '€'):
-            (Path(tmp) / name).write_bytes(b'')
-        for label, data, out, err in record_cases():
+        for name, content in files.items():
+            (Path(tmp) / name).write_bytes(content)
+        for label, data, out, err in cases:
             (Path(tmp) / 'sums').write_bytes(data)
             p = subprocess.run([binary, '--num-threads', '1', '--check', 'sums'], cwd=tmp,
                                env=dict(env, HOME=tmp), stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
@@ -130,6 +206,8 @@ def verify(run, host: str, target: str, prof: str, root: Path, w: Path, leanbin:
                env=env, out=w / 'examples.log', timeout=120)
     equality = run([leanbin / 'lean', '-DwarningAsError=true', '--run', script.with_name('Equal.lean')],
                    cwd=w, env=env, out=w / 'equality.log', timeout=120)
+    wire = run([leanbin / 'lean', '-DwarningAsError=true', '--run', script.with_name('Grammar.lean')],
+               cwd=w, env=env, out=w / 'grammar.log', timeout=120)
     # A separate host build, not a Charon target directory or a binary
     # installed on the system. No build artifacts inside the checkout.
     with tempfile.TemporaryDirectory(dir=w) as cargo:
@@ -145,9 +223,15 @@ def verify(run, host: str, target: str, prof: str, root: Path, w: Path, leanbin:
         assert len(framed) == len({row[0] for row in framed}) == 13, 'incomplete framing checks'
         transcript = json.dumps(framed, indent=2).encode() + b'\n'
         (w / 'records.json').write_bytes(transcript)
+        parsed = grammar(binary, wire, w, env)
+        assert len(parsed) == len({row[0] for row in parsed}) == 100, 'incomplete parser checks'
+        checks = json.dumps(parsed, indent=2).encode() + b'\n'
+        (w / 'parse.json').write_bytes(checks)
         if prof == 'release' and host == target:
             binary.rename(w / 'tested-cli')
     return {'cli_sha256': digest,
             'examples': {'host': host, 'rows': count, 'sha256': sha256(rows.encode()).hexdigest(),
                          'check_rows': matches, 'check_sha256': sha256(equality.encode()).hexdigest(),
-                         'record_rows': len(framed), 'record_sha256': sha256(transcript).hexdigest()}}
+                         'record_rows': len(framed), 'record_sha256': sha256(transcript).hexdigest(),
+                         'wire_sha256': sha256(wire.encode()).hexdigest(),
+                         'parse_rows': len(parsed), 'parse_sha256': sha256(checks).hexdigest()}}

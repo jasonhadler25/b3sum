@@ -65,7 +65,57 @@ LINE_PROOF = (LINE, *LINE_CALLS, 'B3sumVerify.Line.History', 'B3sumVerify.Line.C
     'B3sumVerify.Line.scanned', 'B3sumVerify.Line.request', 'B3sumVerify.Line.history',
     'B3sumVerify.Line.replay', 'B3sumVerify.Line.keep', 'B3sumVerify.Line.bounded',
     'B3sumVerify.Line.decoded', 'B3sumVerify.Line.of_history')
+PARSE = 'parse_api.check.parse_check_line'
+PARSE_BODIES = ('parse_api.check.hex_half_byte', 'parse_api.check.check_for_invalid_characters',
+    'parse_api.output.is_terminal_hazard',
+    'parse_api.Tuple.Insts.CoreOpsFunctionFnOnceTupleCharBool.call_once',
+    'parse_api.Tuple.Insts.CoreOpsFunctionFnMutTupleCharBool.call_mut',
+    PARSE + '.closure_2.Insts.CoreOpsFunctionFnOnceTupleOptionPairShared1StrShared2Str.call_once',
+    PARSE + '.closure_1.Insts.CoreOpsFunctionFnOnceTuplePairShared1StrShared2StrPairShared3StrShared4Str.call_once',
+    PARSE + '.closure.Insts.CoreOpsFunctionFnOnceTupleShared1StrOptionPairShared2StrShared3Str.call_once',
+    PARSE + '_loop.body', PARSE + '_loop', PARSE)
+PARSE_CALLS = (*PARSE_BODIES[:-1], 'parse_api.core.str.Str.strip_prefix', 'parse_api.core.str.Str.strip_suffix',
+    'parse_api.core.str.Str.rsplit_once', 'parse_api.core.str.Str.split_once', 'parse_api.splitFirst',
+    'parse_api.core.str.Str.contains', 'parse_api.core.str.Str.as_bytes', 'parse_api.core.str.Str.chars',
+    'parse_api.core.option.Option.and_then', 'Aeneas.Std.core.option.Option.map', 'parse_api.core.option.Option.or_else',
+    'parse_api.core.iter.traits.iterator.Iterator.any.default', 'parse_api.visit', 'parse_api.check.unescape',
+    'parse_api.Decoder.decode', 'parse_api.blake3_servil_core.OUT_LEN',
+    'parse_api.blake3_servil_core.Hash.Insts.CoreConvertFromArrayU832.from',
+    'parse_api.std.path.PathBuf.Insts.CoreConvertFromString.from',
+    'parse_api.alloc.string.String.Insts.CoreOpsArithAddShared0StrString.add',
+    'parse_api.alloc.string.ToString.Blanket.to_string', 'parse_api.alloc.string.String.is_empty',
+    'Aeneas.Std.Array.to_slice_mut', 'Aeneas.Std.Array.from_slice', 'Aeneas.Std.Slice.setAtNat',
+    'Aeneas.Std.core.slice.Slice.iter_mut', 'Aeneas.Std.core.slice.Slice.chunks_exact',
+    'Aeneas.Std.core.slice.iter.IteratorIterMut.next', 'Aeneas.Std.core.slice.iter.IteratorChunksExact.next',
+    'actual_api.core.iter.traits.iterator.Iterator.zip.trait_default',
+    'actual_api.core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair.next')
+CONSTRUCT = ('actual_api.Hash.Insts.CoreConvertFromArrayU832.from', 'actual_api.Hash.from_bytes', 'actual_api.OUT_LEN')
+PARSE_PROOF = (PARSE, *CONSTRUCT, 'B3sumVerify.Parse.constructed', 'B3sumVerify.Parse.output_length',
+    'B3sumVerify.Parse.Form', 'B3sumVerify.Parse.selected', 'B3sumVerify.Parse.fields',
+    'B3sumVerify.Parse.paired', 'B3sumVerify.Parse.walk', 'B3sumVerify.Parse.one', 'B3sumVerify.Parse.write',
+    'B3sumVerify.Parse.nibble', 'B3sumVerify.Parse.finish', 'B3sumVerify.Parse.hazard', 'B3sumVerify.Parse.names',
+    'B3sumVerify.Parse.characters', 'B3sumVerify.Parse.recovered', 'B3sumVerify.Parse.segments',
+    'B3sumVerify.Parse.delimited', 'B3sumVerify.encodeHex')
+PARSE_JOIN = PARSE_PROOF + ('B3sumVerify.Parse.grammar',)
+PASSED = 'B3sumVerify.Parse.Passed'
+ENTRY = ('B3sumVerify.Line.standard', CAP, LINE, 'B3sumVerify.Parse.readAs', PARSE,
+         'B3sumVerify.Parse.application', 'b3sum_api.check.ParsedCheckLine.display_str',
+         'B3sumVerify.Locked.checkRun', 'B3sumRuntime.escape_terminal_text', *SERIAL, *CHECKED)
 PATHS = {
+    'B3sumVerify.Parse.quiet': ENTRY + (PASSED, 'B3sumVerify.Parse.framed', 'B3sumVerify.Parse.display',
+        'B3sumVerify.Parse.grammar', 'B3sumVerify.Parse.Form', 'B3sumVerify.Line.at_limit', 'B3sumVerify.Line.returns',
+        'B3sumVerify.Locked.quiet', 'B3sumVerify.quiet_accept_exact', 'CoreDigest.equal', *C2SP),
+    'ParseFlow.checked': ('ParseFlow.original', 'ParseFlow.factored', 'LineFlow.Program.round',
+                          'LineFlow.Code.expand', 'LineFlow.Tree.valid'),
+    'B3sumVerify.Parse.grammar': PARSE_PROOF + PARSE_CALLS,
+    'B3sumVerify.Parse.framed': PARSE_JOIN + LINE_PROOF + (CAP, 'B3sumVerify.Line.standard',
+        'B3sumVerify.Line.at_limit', 'B3sumVerify.Line.frame', 'B3sumVerify.Parse.readAs'),
+    'B3sumVerify.Parse.roundtrip': PARSE_JOIN + ('B3sumVerify.Layout.record', 'B3sumVerify.Parse.text'),
+    'B3sumVerify.Parse.display': PARSE_JOIN + ('B3sumVerify.Parse.application',
+        'B3sumVerify.parsed_check_line_display_escaped', 'B3sumVerify.parsed_check_line_display_plain',
+        'b3sum_api.check.ParsedCheckLine.display_str'),
+    'B3sumVerify.Parse.returned': PARSE_JOIN + CHECKED + ('B3sumVerify.Locked.returned', 'CoreDigest.equal'),
+    'B3sumVerify.Parse.verdict': PARSE_JOIN + SERIAL_PROOF + CHECKED + ('B3sumVerify.Locked.verdict',),
     'LineFlow.checked': ('LineFlow.original', 'LineFlow.factored', 'LineFlow.Program.round',
                          'LineFlow.Code.expand', 'LineFlow.Tree.valid'),
     'B3sumVerify.Line.exact': LINE_PROOF,
@@ -114,6 +164,8 @@ PATHS = {
 # Also check the actual operation, not just the theorems. Do not follow
 # theorem bodies in this traversal: proofs can mention comparison models.
 EXECUTION = {
+    PASSED: ENTRY,
+    PARSE: PARSE_CALLS + CONSTRUCT,
     LINE: LINE_CALLS,
     'B3sumVerify.Line.standard': (CAP, LINE, *LINE_CALLS),
     'b3sum_api.hash_slice_32': ('B3sumRuntime.use_pool_for', 'B3sumRuntime.b3_hash_with'),
@@ -146,11 +198,12 @@ def require_paths(names, declarations, bodies, edges, policy, *, execution=False
         # Check the entire closure of the linked operations. The proof
         # must not import the old whole-library or host contract. The
         # operation must not call the specification or witness machines.
-        linked = root.startswith('B3sumVerify.Locked.')
+        linked = root.startswith(('B3sumVerify.Locked.', 'B3sumVerify.Parse.'))
+        parser = execution and root == PARSE
         reader = execution and root in (LINE, 'B3sumVerify.Line.standard')
         stack = list(bodies[root])
         seen = {-1}
-        while stack and (missing or linked or reader):
+        while stack and (missing or linked or reader or parser):
             i = stack.pop()
             if i in seen:
                 continue
@@ -159,6 +212,17 @@ def require_paths(names, declarations, bodies, edges, policy, *, execution=False
                 name = names[-2-i]
                 if execution and declarations.get(name) == 'thm':
                     continue
+                if parser:
+                    assert not name.startswith(('B3sumVerify.', 'ParseFlow.', 'LineFlow.', 'b3sum_api.',
+                                                'Blake3.', 'manifest_api.')), (root, name)
+                if execution and root == PASSED:
+                    # The single-record join may use the reader and the
+                    # value adapters, but never the grammar or byte oracle.
+                    if name.startswith(('ParseFlow.', 'LineFlow.', 'B3sumVerify.Parse.', 'B3sumVerify.Line.')):
+                        assert name in (PASSED, 'B3sumVerify.Parse.Entry', 'B3sumVerify.Parse.application',
+                            'B3sumVerify.Parse.readAs', 'B3sumVerify.Line.standard', 'B3sumVerify.Line.Reader',
+                            'B3sumVerify.Line.Buffer'), (root, name)
+                    assert name != 'B3sumVerify.encodeHex', (root, name)
                 if reader:
                     assert not name.startswith(('LineFlow.', 'B3sumVerify.Line.')) or name in (
                         'B3sumVerify.Line.Reader', 'B3sumVerify.Line.Buffer'), (root, name)

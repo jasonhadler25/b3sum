@@ -1,5 +1,5 @@
 """Extract unmodified b3sum with Charon and Aeneas, check the C2SP, output,
-XOF, file input, checkfile framing, verdict, ordering and Bao proofs, and replay the exported
+XOF, input, framing, parser, verdict, ordering and Bao proofs, and replay the exported
 certificate with leanchecker and leanchecker-paranoid in both Cargo profiles.
 
 Run from the repository root:
@@ -25,6 +25,7 @@ import examples
 import locked
 import manifest
 import output_lower
+import parse_line
 from run import fresh_dir
 
 RUST = '739adecd444342128b4ef32cbbd8352856cb1651'
@@ -96,9 +97,10 @@ OPAQUE = (
 MODULES = ('Contract', 'Dispatch', 'Verdict', 'Hex', 'Layout', 'Output', 'Check', 'Order', 'Outboard',
            'Window', 'Emission', 'Buffered', 'Packet', 'ReadTrace', 'Fill', 'ReadBack',
            'Capped', 'Promote', 'FileResult', 'Writes', 'WriteTrace', 'Stdout', 'Printer',
-           'Receipt', 'Drain', 'Delivery', 'FileOutput', *locked.PROOFS, *manifest.PROOFS, 'Claims')
+           'Receipt', 'Drain', 'Delivery', 'FileOutput', *locked.PROOFS, *manifest.PROOFS,
+           *parse_line.PROOFS, 'Claims')
 APP = ('B3sum/TypesExternal', 'B3sum/Types', 'B3sum/FunsExternal', 'B3sum/Funs')
-GENERATED = (APP, locked.API, locked.POOL, manifest.FLOW, manifest.API)
+GENERATED = (APP, locked.API, locked.POOL, manifest.FLOW, manifest.API, parse_line.FLOW, parse_line.API)
 LINUX_MODULES = ('LinuxRead', 'LinuxEof', 'LinuxClaims')
 
 CLAIMS = (
@@ -232,7 +234,7 @@ CLAIMS = (
     'B3sumVerify.Delivery.hash_to_stdout',
     'B3sumVerify.Input.printed',
     'B3sumVerify.Input.printable',
-    *locked.CLAIMS, *manifest.CLAIMS,
+    *locked.CLAIMS, *manifest.CLAIMS, *parse_line.CLAIMS,
 )
 LINUX_CLAIMS = (
     'B3sumVerify.Cache.full',
@@ -336,7 +338,7 @@ DEFINITIONS = (
     'B3sumVerify.Delivery.Receipt',
     'B3sumVerify.Delivery.Settles',
     'B3sumVerify.Delivery.emit',
-    *locked.DEFINITIONS, *manifest.DEFINITIONS,
+    *locked.DEFINITIONS, *manifest.DEFINITIONS, *parse_line.DEFINITIONS,
 )
 LINUX_DEFINITIONS = (
     'b3sum_api.file_end.cached_then_plain',
@@ -348,6 +350,53 @@ LINUX_DEFINITIONS = (
 
 SIGNATURES = """import Claims
 open Aeneas Aeneas.Std Result b3sum_api B3sumVerify
+
+#check (ParseFlow.checked : ParseFlow.original.round = ParseFlow.factored.round ∧
+    ParseFlow.factored.round.valid = true)
+#check (Parse.grammar : ∀ [parse_api.Decoder] (line : String) (r : Parse.Entry),
+    parse_api.check.parse_check_line line = ok (.Ok r) ↔ ∃ marked bsd s cr lf,
+      Parse.names marked s r ∧ line = Parse.wire marked bsd r.expected_hash s ++ Parse.ending cr lf)
+#check (Parse.plain : ∀ [parse_api.Decoder] (bsd cr lf : Bool) (s : String) (h : Parse.Digest),
+    Parse.printable s → s ≠ "" → parse_api.check.parse_check_line (Parse.wire false bsd h s ++ Parse.ending cr lf) =
+      ok (.Ok ⟨none,s,h⟩))
+#check (Parse.framed : ∀ [parse_api.Decoder] [manifest_api.Services] {R : Type}
+    {d : Line.Reader R} {unread : R → List U8}, Line.Faithful d unread → ∀ (r t : R) initial out {value} e,
+    Line.standard d r initial = ok (.Ok value,out,t) →
+    let xs := Line.frame (unread r)
+    unread t = Line.suffix (unread r) ∧ (Parse.readAs value e ↔ xs.length ≤ 1048576 ∧ xs ≠ [] ∧
+      ∃ line : String, line.toUTF8 = manifest_api.encoded xs ∧ Parse.Form line e))
+#check (Parse.roundtrip : ∀ [parse_api.Decoder] (bsd : Bool) (v : Layout.Name) (s : String) r,
+    s.toUTF8.data.toList = v.text.val.map byte → Parse.names v.escaped s r →
+      ∃ line : String, line.toUTF8.data.toList = Layout.record (.Text (if bsd then .Bsd else .Gnu)) v
+        (r.expected_hash.val.map byte) ∧ parse_api.check.parse_check_line line = ok (.Ok r))
+#check (Parse.display : ∀ [parse_api.Decoder] (line : String) (r : Parse.Entry), line.toUTF8.size ≤ Usize.max →
+    parse_api.check.parse_check_line line = ok (.Ok r) →
+    ∃ marked bsd s cr lf, ∃ sl : Str, Parse.names marked s r ∧
+      line = Parse.wire marked bsd r.expected_hash s ++ Parse.ending cr lf ∧ Parse.printable (Parse.lead marked ++ s) ∧
+      check.ParsedCheckLine.display_str (Parse.application r) = ok sl ∧
+      sl.val.map byte = (Parse.lead marked ++ s).toUTF8.data.toList)
+#check (Parse.returned : ∀ [parse_api.Decoder] [actual_api.Machine] [pool_api.Replies] [files : FileCalls] line r,
+    parse_api.check.parse_check_line line = ok (.Ok r) → ∀ other display res a o last b,
+    @check.emit_checked_result (Locked.link other) files display r.expected_hash res a o = ok (.Ok b,last) →
+      (b = true ↔ ∃ e, Parse.Form line e ∧ res = .Ok e.expected_hash))
+#check (Parse.verdict : ∀ [parse_api.Decoder] [m : actual_api.Machine] [pool_api.Replies] [FileCalls] line r,
+    parse_api.check.parse_check_line line = ok (.Ok r) → ∀ other, Serial.Lower m → ∀ mode, Locked.Fits mode →
+    ∀ (x : S U8), pool_api.use_pool_for x.len = ok false → ∀ display a o last b,
+    Locked.checkRun other mode x display r.expected_hash a o = ok (.Ok b,last) →
+      (b = true ↔ ∃ e, Parse.Form line e ∧ e.expected_hash.val.map byte = c2spDigest mode x.val))
+
+#check (Parse.quiet : ∀ [parse_api.Decoder] [m : actual_api.Machine] [pool_api.Replies] [FileCalls]
+    [manifest_api.Services] {R : Type} {d : Line.Reader R} {unread : R → List U8},
+    Line.Faithful d unread → Line.Ready d → ∀ start initial r (sl : Str) other,
+    Serial.Lower m → ∀ mode, Locked.Fits mode → ∀ x : S U8, pool_api.use_pool_for x.len = ok false →
+    ∀ a : Args, a.command = .Check true → ∀ o last rest,
+    (∃ next out, Parse.Passed d start next initial out r sl other mode x a o last ∧ unread next = rest) ↔
+    let xs := Line.frame (unread start)
+    rest = Line.suffix (unread start) ∧ xs.length ≤ 1048576 ∧ xs ≠ [] ∧
+    (∃ line : String, line.toUTF8 = manifest_api.encoded xs ∧ Parse.Form line r) ∧
+    sl.val.map byte = (r.escaped_display.getD r.file_path).toUTF8.data.toList ∧
+    r.expected_hash.val.map byte = c2spDigest mode x.val ∧
+    (∃ z, other.escape_terminal_text sl false = ok z) ∧ last = o)
 
 #check (LineFlow.checked : LineFlow.original.round = LineFlow.factored.round ∧
     LineFlow.factored.round.valid = true)
@@ -799,7 +848,7 @@ def input_digest() -> str:
     paths += list((ROOT / 'src').rglob('*.rs')) + list(VER.rglob('*.lean'))
     paths += [VER / script for script in ('check.py', 'certificate.py', 'run.py', 'output_lower.py',
                                          'controls.py', 'examples.py', 'locked.py', 'core_equality.py',
-                                         'manifest.py', 'manifest_lower.py')]
+                                         'manifest.py', 'manifest_lower.py', 'parse_line.py', 'parse_lower.py')]
     entries = {p.relative_to(ROOT).as_posix(): sha256(p.read_bytes()).hexdigest() for p in paths if p.is_file()}
     return sha256(json.dumps(entries, sort_keys=True).encode()).hexdigest()
 
@@ -943,7 +992,7 @@ def proof_order(target: str, stop_after: str | None = None) -> tuple[str, ...]:
     return plan(target, stop_after)[0]
 
 
-def binary(prof: str, target: str, src_root: Path, env: dict, w: Path, *, roots, stem, namespace, adapt):
+def binary(prof: str, target: str, src_root: Path, env: dict, w: Path, *, roots, stem, namespace, adapt, cuts=()):
     """Same source and translation flags, independent slice and artifact directories."""
     for folder in ('raw', 'adapted'):
         (w / folder).mkdir(parents=True)
@@ -952,13 +1001,13 @@ def binary(prof: str, target: str, src_root: Path, env: dict, w: Path, *, roots,
         'charon', 'cargo', '--sysroot', 'default', '--preset=aeneas',
         '--no-dedup-serialized-ast', '--dest-file', str(llbc),
     ]
-    if target != default_target() or stem == 'manifest':
+    if target != default_target() or stem != 'b3sum':
         # Still run all rustc passes. Cross-checking the binary crate's
         # *source* on another host does not require a foreign linker.
         charon_cmd += ['--rustc-arg=-Zno-link']
     for s in roots:
         charon_cmd += ['--start-from', s]
-    for o in OPAQUE:
+    for o in (*cuts, *OPAQUE):
         charon_cmd += ['--opaque', o]
     if stem == 'b3sum' and linux(target):
         charon_cmd += ['--include', 'libc::unix::linux_like::linux::RWF_NOWAIT']
@@ -969,11 +1018,16 @@ def binary(prof: str, target: str, src_root: Path, env: dict, w: Path, *, roots,
     if stem == 'b3sum':
         inputs = check_llbc(llbc, target, prof, src_root)
     else:
-        assert stem == 'manifest'
+        assert stem in ('manifest', 'parse')
         inputs = locked.source_inputs(llbc, src_root, target, prof, 'b3sum')
     # Aeneas derives its Lean module prefix from the LLBC basename.
     adapted = w / 'adapted' / llbc.name
     edits = adapt(llbc, adapted)
+    translate(src_root, env, w, namespace, adapted)
+    return inputs, edits
+
+
+def translate(src_root: Path, env: dict, w: Path, namespace: str, adapted: Path):
     translated = run([
         'aeneas', '-backend', 'lean', '-namespace', namespace, '-split-files',
         '-no-progress-bar', '-emit-json', '-max-heartbeats', '8000000',
@@ -981,7 +1035,24 @@ def binary(prof: str, target: str, src_root: Path, env: dict, w: Path, *, roots,
         '-dest', str(w / 'raw'), str(adapted),
     ], cwd=src_root, env=env, out=w / 'aeneas.log', timeout=120)
     assert 'partial file' not in translated and '[Error' not in re.sub(r'\033\[[0-9;]*m', '', translated)
-    return inputs, edits
+
+
+def parser(prof: str, target: str, w: Path, src_root: Path, env: dict):
+    gen = w / 'gen/Parse'
+    gen.mkdir(parents=True)
+    proof = gen / 'FlowCheck.lean'
+    src = w / 'Parse'
+    with tempfile.TemporaryDirectory(dir=w) as scratch:
+        c_env = dict(env, CARGO_TARGET_DIR=scratch, CARGO_INCREMENTAL='0')
+        inputs, first = binary(prof, target, src_root, c_env, src, roots=parse_line.ROOTS, cuts=parse_line.CUTS,
+            stem='parse', namespace='parse_api', adapt=lambda a, b: parse_line.lower.adapt(a, b, proof))
+        alternate = src / 'alternate'
+        for sub in ('raw', 'adapted'):
+            (alternate / sub).mkdir(parents=True)
+        path = alternate / 'adapted/parse.llbc'
+        second = parse_line.lower.adapt(src / 'parse.llbc', path, proof, parse_line.lower.CODES[1])
+        translate(src_root, c_env, alternate, 'parse_api', path)
+    return parse_line.stage(w, inputs, [first, second], write=True)
 
 
 def reader(prof: str, target: str, w: Path, src_root: Path, env: dict):
@@ -1036,6 +1107,12 @@ def verify_profile(prof: str, target: str, out_dir: Path, src_root: Path, env: d
         lines = reader(prof, target, w, src_root, env)
         if 'B3sum/Funs' in slices:
             assert lines['inputs'].items() <= inputs.items()
+    if 'Parse/Funs' in slices:
+        assert {'Parse/FlowCheck', 'Api/Funs'} <= slices
+        parsed = parser(prof, target, w, src_root, env)
+        constructor = parse_line.match_library(w, core['package']['index'])
+        if 'B3sum/Funs' in slices:
+            assert parsed['inputs'].items() <= inputs.items()
     if {'B3sum/Funs', 'Api/Funs', 'Pool/Funs'} <= slices:
         callers = locked.match_callers(w / 'raw', w / 'Api', w / 'Pool', core['package']['index'])
         assert pool['inputs']['src/main.rs'] == inputs['src/main.rs']
@@ -1056,14 +1133,13 @@ def verify_profile(prof: str, target: str, out_dir: Path, src_root: Path, env: d
 
     compile_lean(VER / 'spec' / 'Blake3.lean', w / 'obj' / 'Blake3.olean', w / 'Blake3.log', root=VER / 'spec')
     compile_lean(VER / 'Checked.lean', w / 'obj' / 'Checked.olean', w / 'Checked.log', root=VER)
-    for group in GENERATED:
-        if group[-1] not in slices:
-            continue
-        for m in group:
-            root = w / 'gen' if (w / 'gen' / f'{m}.lean').is_file() else locked.lean_root(VER, m, target)
-            obj = w / 'obj' / f'{m}.olean'
-            obj.parent.mkdir(parents=True, exist_ok=True)
-            compile_lean(root / f'{m}.lean', obj, w / (m.replace('/', '.') + '.log'), root=root)
+    # Two or more slices can use the same static module. Compile each once
+    # in dependency order even for an isolated parser or core control.
+    for m in dict.fromkeys(m for group in GENERATED if group[-1] in slices for m in group):
+        root = w / 'gen' if (w / 'gen' / f'{m}.lean').is_file() else locked.lean_root(VER, m, target)
+        obj = w / 'obj' / f'{m}.olean'
+        obj.parent.mkdir(parents=True, exist_ok=True)
+        compile_lean(root / f'{m}.lean', obj, w / (m.replace('/', '.') + '.log'), root=root)
 
     axioms = {}
     for m in modules:
@@ -1088,7 +1164,8 @@ def verify_profile(prof: str, target: str, out_dir: Path, src_root: Path, env: d
         'inputs': inputs,
         'output_lower': edits,
         'external_templates': templates,
-        'core': core, 'pool': pool, 'joined': callers, 'manifest': lines,
+        'core': core, 'pool': pool, 'joined': callers, 'manifest': lines, 'parser': parsed,
+        'constructor': constructor,
         'claims': len(claims),
         'axioms': axioms,
         'funs_sha256': sha256((w / 'gen' / 'B3sum' / 'Funs.lean').read_bytes()).hexdigest(),
@@ -1111,7 +1188,7 @@ def verify_profile(prof: str, target: str, out_dir: Path, src_root: Path, env: d
         rec.update(examples.verify(run, default_target(), target, prof, src_root, w, leanbin, l_env))
         print(f'[b3sum-verify] {prof}: {rec["examples"]["rows"]} output and '
               f'{rec["examples"]["check_rows"]} digest comparisons, {rec["examples"]["record_rows"]} framing cases '
-              f'on host {rec["examples"]["host"]}', flush=True)
+              f'and {rec["examples"]["parse_rows"]} parser cases on host {rec["examples"]["host"]}', flush=True)
     return rec
 
 
@@ -1134,10 +1211,11 @@ def main():
         results[prof] = verify_profile(prof, target, out_dir, ROOT, env, aeb, leanbin)
     assert results['dev']['inputs'] == results['release']['inputs']
     assert results['dev']['examples'] == results['release']['examples']
-    for part in ('core', 'pool', 'manifest'):
+    for part in ('core', 'pool', 'manifest', 'parser'):
         assert results['dev'][part]['inputs'] == results['release'][part]['inputs']
     assert results['dev']['core']['package'] == results['release']['core']['package']
     assert results['dev']['joined'] == results['release']['joined']
+    assert results['dev']['constructor'] == results['release']['constructor']
     for key in ('hex', 'delimiter', 'error_sites'):
         assert results['dev']['output_lower'][key] == results['release']['output_lower'][key], key
     delta = check_profile_delta(out_dir / 'dev', out_dir / 'release', target)
@@ -1151,6 +1229,7 @@ def main():
         'profile_delta': delta,
         'core_delta': locked.profile_delta(out_dir / 'dev/gen', out_dir / 'release/gen', target),
         'manifest_delta': manifest.profile_delta(out_dir / 'dev/gen/Manifest', out_dir / 'release/gen/Manifest'),
+        'parser_delta': parse_line.profile_delta(out_dir / 'dev/gen/Parse', out_dir / 'release/gen/Parse'),
         'profiles': results,
     }
     (out_dir / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')

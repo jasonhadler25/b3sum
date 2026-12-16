@@ -453,8 +453,39 @@ LINE_CONTROLS = (
 )
 
 
+PARSE_CONTROLS = (
+    ('parse_bsd', 'src/check.rs', 's.rsplit_once(") = ")',
+     's.rsplit_once(") : ")', 'Parse/Boundary', 'dev'),
+    ('parse_gnu', 'src/check.rs', 'body.split_once("  ")',
+     'body.split_once(" *")', 'Parse/Boundary', 'release'),
+    ('parse_swap', 'src/check.rs', '.map(|(p, h)| (h, p))',
+     '.map(|(p, h)| (p, h))', 'Parse/Boundary', 'dev'),
+    ('parse_null', 'src/check.rs', r"if utf8_path.contains('\0')",
+     r"if !utf8_path.contains('\0')", 'Parse/Boundary', 'dev'),
+    ('parse_replacement', 'src/check.rs', r"if utf8_path.contains('\u{FFFD}')",
+     r"if !utf8_path.contains('\u{FFFD}')", 'Parse/Boundary', 'release'),
+    ('parse_raw', 'src/check.rs', '!file_str.chars().any(is_terminal_hazard)',
+     'file_str.chars().any(is_terminal_hazard)', 'Parse/Response', 'release'),
+    ('parse_mark', 'src/check.rs', 'if stripped.is_some() {',
+     'if !stripped.is_some() {', 'Parse/Response', 'dev'),
+    ('parse_post', 'src/check.rs', 'check_for_invalid_characters(&file_path_string)?;',
+     'check_for_invalid_characters(file_str)?;', 'Parse/Response', 'release'),
+    ('parse_name', 'src/check.rs', '!file_path_string.is_empty(), "empty file path"',
+     'file_path_string.is_empty(), "empty file path"', 'Parse/Response', 'dev'),
+    ('parse_display', 'src/check.rs', r'Some("\\".to_string() + file_str)',
+     r'Some("/".to_string() + file_str)', 'Parse/Response', 'release'),
+    ('parse_high', 'src/check.rs', '16 * hex_half_byte(pair[0])?',
+     '15 * hex_half_byte(pair[0])?', 'Parse/Step', 'release'),
+    ('parse_low', 'src/check.rs', '+ hex_half_byte(pair[1])?',
+     '+ hex_half_byte(pair[0])?', 'Parse/Step', 'dev'),
+    ('parse_from', 'core/src/lib.rs', 'pub const fn from_bytes(bytes: [u8; OUT_LEN]) -> Self {\n        Self(bytes)',
+     'pub const fn from_bytes(_bytes: [u8; OUT_LEN]) -> Self {\n        Self([0; OUT_LEN])', 'Parse/Construct', 'release'),
+)
+
+
 def cases_for(target: str):
-    return CONTROLS + (LINUX_CONTROLS if check.linux(target) else ()) + serial_cases(target) + LINE_CONTROLS
+    return (CONTROLS + (LINUX_CONTROLS if check.linux(target) else ()) + serial_cases(target)
+            + LINE_CONTROLS + PARSE_CONTROLS)
 
 
 # As in BLAKE3 tools/verify/api/control_result.py, require a positive
@@ -570,7 +601,12 @@ STRICT_CONTEXT = {
 }
 
 
-def disagreements(output: str):
+def spaced(text: str) -> str:
+    """Normalize pretty-print line breaks but preserve quoted delimiters."""
+    return re.sub(r'"(?:\\.|[^"\\])*"|\s+', lambda m: m[0] if m[0][0] == '"' else ' ', text).strip()
+
+
+def disagreements(output: str, *, literals=False):
     lines = output.splitlines()
     errors = [(i, m[2]) for i, line in enumerate(lines) if (m := _LOCATION.match(line))]
     for n, (i, msg) in enumerate(errors):
@@ -581,7 +617,7 @@ def disagreements(output: str):
         end = errors[n+1][0] if n+1 < len(errors) else len(lines)
         context, _, goals = '\n'.join(lines[i+1:end]).partition('⊢')
         first = re.split(r'(?m)^case |^⊢', goals, maxsplit=1)[0]
-        yield msg, ' '.join(context.split()), ' '.join(first.split()), first == goals
+        yield msg, ' '.join(context.split()), (spaced(first) if literals else ' '.join(first.split())), first == goals
 
 
 def require_disagreement(name: str, output: str, expected: tuple[str, str], witness: str = '') -> None:
@@ -671,13 +707,47 @@ LINE_GOALS = {
 }
 
 
+# Keep the two spaces *inside* the GNU delimiter, and both outcomes of
+# each post-decoding error guard. A changed write must be the deferred
+# update on this iteration, not an unrelated slot in an enclosing proof.
+_TAGGED = 'core.str.Str.rsplit_once SharedBStr.Insts.CoreStrPatternPattern s '
+_GNU = 'core.str.Str.split_once SharedBStr.Insts.CoreStrPatternPattern s '
+_NULL = 'if Char.ofNat 0 ∈ s.toList then '
+_REPLACED = 'if Char.ofNat 65533 ∈ s.toList then '
+_PATH = r'escaped_display := some ("\\" ++ s), file_path := path'
+_REJECT = 'ok (done (core.result.Result.Err e))'
+_REVIEWED = 'post : check.check_for_invalid_characters path = ok (core.result.Result.Err e)'
+_ELIGIBLE = 'reply : Decoder.decode s = ok (core.result.Result.Ok path)'
+_HIGH = 'lift (U8.wrapping_mul 15#u8 hi)'
+_PROD = 'prod : lift (U8.wrapping_mul 16#u8 hi) = ok z'
+PARSE_GOALS = {
+    'parse_bsd': [(_TAGGED + '") : "', _TAGGED + '") = "', 's : String')],
+    'parse_gnu': [(_GNU + '" *"', _GNU + '"  "', 's : String')],
+    'parse_swap': [('ok (path, hash)', 'ok (hash, path)', 'path hash : String')],
+    'parse_null': [(_NULL + _REPLACED + 'ok (core.result.Result.Err',
+                    _NULL + 'ok (core.result.Result.Err (err.Error.Msg "Null character in path"', 's : String')],
+    'parse_replacement': [(_REPLACED + 'ok (core.result.Result.Ok ())',
+        _REPLACED + 'ok (core.result.Result.Err (err.Error.Msg "Unicode replacement character in path"', 's : String')],
+    'parse_raw': [('err.Error.Msg "Control or bidirectional character in check line"', right, 'safe : printable s')
+                  for right in (_PATH, _REJECT)],
+    'parse_mark': [('escaped_display := none, file_path := s', right, _ELIGIBLE) for right in (_PATH, _REJECT)],
+    'parse_post': [(_PATH, _REJECT, _REVIEWED)],
+    'parse_name': [('err.Error.Msg "empty file path"', right, 'hasName : path ≠ ""') for right in (_PATH, _REJECT)],
+    'parse_display': [('escaped_display := some ("/" ++ s), file_path := path', _PATH, _ELIGIBLE)],
+    'parse_high': [(_HIGH, 'z.fst.slice.setAtNat i x', _PROD), (_HIGH, _REJECT, _PROD)],
+    'parse_low': [('let byte ← z + hi', 'z.fst.slice.setAtNat i x', 'add : z + lo = ok x')],
+    'parse_from': [('ok (Array.repeat 32#usize 0#u8)', 'ok h', 'h : Std.Array U8 32#usize')],
+}
+
+
 def require_line_goal(name: str, output: str) -> None:
     def term(text):
         return r"(?<![\w'])" + re.escape(text) + r"(?![\w'])"
 
-    observed = list(disagreements(output))
-    assert len(observed) == len(LINE_GOALS[name]), (name, len(observed))
-    for (left, right, witness), (msg, context, goal, single) in zip(LINE_GOALS[name], observed, strict=True):
+    expected = PARSE_GOALS[name] if name in PARSE_GOALS else LINE_GOALS[name]
+    observed = list(disagreements(output, literals=name in PARSE_GOALS))
+    assert len(observed) == len(expected), (name, len(observed))
+    for (left, right, witness), (msg, context, goal, single) in zip(expected, observed, strict=True):
         assert msg == 'unsolved goals' and single and goal, name
         assert re.search(term(witness), context), (name, witness)
         assert re.search(term(left) + '.* = .*' + term(right), goal), (name, goal[:800])
@@ -711,7 +781,9 @@ def run_control(ctrl, target: str, work_root: Path, env: dict, aeb: Path, leanbi
         count = text.count(old)
         assert count == 1, f'control {name}: expected 1 match in {rel}, got {count}'
         fpath.write_text(text.replace(old, new, 1))
-        if ctrl in LINE_CONTROLS:
+        if ctrl in PARSE_CONTROLS:
+            expected_change = 'Parse/Funs'
+        elif ctrl in LINE_CONTROLS:
             expected_change = 'Manifest/Funs'
         else:
             expected_change = 'Pool/Funs' if expected_mod == 'Schedule' else 'B3sum/Funs'
@@ -734,7 +806,7 @@ def run_control(ctrl, target: str, work_root: Path, env: dict, aeb: Path, leanbi
             require_strict_goal(name, failure.output)
         if ctrl in serial_cases(target):
             require_serial_goal(name, target, failure.output)
-        if ctrl in LINE_CONTROLS:
+        if ctrl in LINE_CONTROLS or ctrl in PARSE_CONTROLS:
             require_line_goal(name, failure.output)
     else:
         raise AssertionError(f'{name}: survived in {expected_mod}')
@@ -747,8 +819,8 @@ def run_control(ctrl, target: str, work_root: Path, env: dict, aeb: Path, leanbi
         generated.add('Api/Digest')
     # The generated decision-tree proof must pass for the changed program too.
     # Changes to that proof alone can never count for a Rust fault.
-    generated.discard('Manifest/FlowCheck')
-    changed = {m for m in generated if funs(cout, m).split() != funs(baseline, m).split()}
+    generated.difference_update(('Manifest/FlowCheck', 'Parse/FlowCheck'))
+    changed = {m for m in generated if spaced(funs(cout, m)) != spaced(funs(baseline, m))}
     assert changed == {expected_change}, f'{name}: unexpected translated changes: {changed}'
     elapsed = round(time.monotonic() - t0, 2)
     print(f'[control] PASS {name} ({prof}) -> {evidence} ({elapsed}s)', flush=True)
@@ -764,6 +836,7 @@ def check_baseline(path: Path, target: str) -> str:
     assert info['profile_delta'] == check.check_profile_delta(path / 'dev', path / 'release', target)
     assert info['core_delta'] == check.locked.profile_delta(path / 'dev/gen', path / 'release/gen', target)
     assert info['manifest_delta'] == check.manifest.profile_delta(path / 'dev/gen/Manifest', path / 'release/gen/Manifest')
+    assert info['parser_delta'] == check.parse_line.profile_delta(path / 'dev/gen/Parse', path / 'release/gen/Parse')
     for prof in ('dev', 'release'):
         data = info['profiles'][prof]
         assert data['target'] == target and data['profile'] == prof
@@ -775,6 +848,14 @@ def check_baseline(path: Path, target: str) -> str:
         check.locked.check_record(path / prof, ROOT, data, target, prof, Path(os.environ['CARGO_HOME']))
         check.manifest.check_record(path / prof, ROOT, data['manifest'], target, prof)
         assert data['manifest']['inputs'].items() <= data['inputs'].items()
+        check.parse_line.check_record(path / prof, ROOT, data['parser'], target, prof)
+        assert data['parser']['inputs'].items() <= data['inputs'].items()
+        assert data['constructor'] == check.parse_line.match_library(path / prof, data['core']['package']['index'])
+        transcript = (path / prof / 'parse.json').read_bytes()
+        wire = (path / prof / 'grammar.log').read_bytes()
+        assert data['examples']['parse_sha256'] == check.sha256(transcript).hexdigest()
+        assert data['examples']['wire_sha256'] == check.sha256(wire).hexdigest()
+        assert data['examples']['parse_rows'] == len(json.loads(transcript)) == 100
         records = (path / prof / 'records.json').read_bytes()
         assert data['examples']['record_sha256'] == check.sha256(records).hexdigest()
         assert data['examples']['record_rows'] == len(json.loads(records)) == 13

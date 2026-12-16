@@ -21,6 +21,7 @@ REGISTRY = 'registry+https://github.com/rust-lang/crates.io-index'
 CORE_ROOTS = (
     'crate::convenience::hash', 'crate::convenience::hash_with', 'crate::throughput::context_key',
     'crate::Hash::as_bytes', '{impl core::cmp::PartialEq for crate::Hash}::eq',
+    'crate::OUT_LEN', '{impl core::convert::From for crate::Hash}::from',
 )
 CORE_CUTS = (
     'platform::_::detect', 'platform::_::take', 'platform::_::drop', 'tree::_::chunks',
@@ -387,6 +388,7 @@ DEFINITIONS = (
     'CoreDigest.load', 'CoreDigest.le', 'CoreDigest.eq32', 'actual_api.ct.eq_32', 'actual_api.ct.eq_slice_32',
     'actual_api.Hash.Insts.CoreCmpPartialEqHash.eq', 'actual_api.Hash.Insts.CoreCmpPartialEqArrayU832.eq',
     'actual_api.Hash.Insts.CoreCmpPartialEqSliceU8.eq', 'actual_api.Hash.as_bytes', 'actual_api.convenience.hash',
+    'actual_api.OUT_LEN', 'actual_api.Hash.Insts.CoreConvertFromArrayU832.from', 'actual_api.Hash.from_bytes',
     'actual_api.convenience.hash_with', 'actual_api.Mode.key', 'actual_api.Mode.key_and_flags',
     'actual_api.domain.Domain.from_mode', 'actual_api.throughput.context_key',
     'actual_api.platform.words_from_le_bytes_32', 'actual_api.platform.words_from_le_bytes_32_loop.body',

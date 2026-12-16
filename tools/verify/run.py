@@ -3,7 +3,7 @@
 
 Used identically by normal users and GitHub Actions CI (Rule #8):
 
-    python3 tools/verify/run.py                 # 130 claims (138 on Linux), both profiles and both checkers
+    python3 tools/verify/run.py                 # 176 claims (184 on Linux), both profiles and both checkers
     python3 tools/verify/run.py --controls      # also run planted semantic Rust fault controls
     python3 tools/verify/run.py --bootstrap-only
 

@@ -281,8 +281,9 @@ theorem digest_range (h : blake3_servil_core.Hash) (len : U64) (hlen : len.val �
   · change s.length = len.val; rw [hs_len]; exact htake_v
 
 /-- Exact request of `write_hash_text`, including the return value and
-    writeback on *any* buffer, not only when the record fits. -/
-theorem hex_request [rt : B3sumRuntime] (hb : Blake3Contract rt)
+    writeback on *any* buffer, not only when the record fits. The only
+    library operation here is the byte accessor. -/
+theorem hex_request [rt : B3sumRuntime] (access : ∀ x, rt.b3_hash_as_bytes x = ok x)
     (h : blake3_servil_core.Hash) (a : Args) (len seek : U64) (fmt : args.OutputFormat)
     (hcmd : a.command = .Hash len seek fmt) (hlen : len.val ≤ 32) :
     ∃ hex : S U8, hex.val.map byte = encodeHex ((h.val.map byte).take len.val) ∧
@@ -336,7 +337,7 @@ theorem hex_request [rt : B3sumRuntime] (hb : Blake3Contract rt)
     unfold output.write_hash_text
     rw [(args_len_exact a).1 len seek fmt hcmd, bind_ok, htake_ok, bind_ok]
     simp only [core.result.Result.expect, bind_ok, blake3_servil_core.Hash.as_bytes,
-               hb.hash_as_bytes_exact, hs_arr, And.intro hi1_ok hi1_w]
+               access, hs_arr, And.intro hi1_ok hi1_w]
     rw [show Std.Array.repeat 64#usize 0#u8 = hb0 from rfl, hs1_arr, bind_ok]
     simp only [uncurry_apply_pair, hs2_ok, bind_ok]
     rw [show Std.Array.from_slice hb0 (back1 s2) = hb1 from rfl, hs3_arr, bind_ok]
@@ -356,7 +357,7 @@ theorem write_hash_text_c2sp [rt : B3sumRuntime] (hb : Blake3Contract rt)
     ∃ ob', output.write_hash_text h a ob = ok (.Ok (), ob') ∧
       ob'.poisoned = false ∧
       ob'.buf.val.map byte = ob.buf.val.map byte ++ encodeHex ((h.val.map byte).take len.val) := by
-  obtain ⟨hex,value,size,req⟩ := hex_request hb h a len seek fmt hcmd hlen
+  obtain ⟨hex,value,size,req⟩ := hex_request hb.hash_as_bytes_exact h a len seek fmt hcmd hlen
   obtain ⟨b,run,buf,good,_,_⟩ := outbuf_write_bytes_buffered ob hp hex (by rwa [size])
   refine ⟨b,?_,good,by rw [buf,List.map_append,value]⟩
   simp only [req,Layout.put,Layout.thenIO,run,bind_ok,Layout.done]

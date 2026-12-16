@@ -21,6 +21,7 @@ VER = ROOT / 'tools' / 'verify'
 sys.path.insert(0, str(VER))
 import certificate
 import examples
+import locked
 import output_lower
 from run import fresh_dir
 
@@ -93,7 +94,7 @@ OPAQUE = (
 MODULES = ('Contract', 'Dispatch', 'Verdict', 'Hex', 'Layout', 'Output', 'Check', 'Order', 'Outboard',
            'Window', 'Emission', 'Buffered', 'Packet', 'ReadTrace', 'Fill', 'ReadBack',
            'Capped', 'Promote', 'FileResult', 'Writes', 'WriteTrace', 'Stdout', 'Printer',
-           'Receipt', 'Drain', 'Delivery', 'FileOutput', 'Claims')
+           'Receipt', 'Drain', 'Delivery', 'FileOutput', *locked.PROOFS, 'Claims')
 LINUX_MODULES = ('LinuxRead', 'LinuxEof', 'LinuxClaims')
 
 CLAIMS = (
@@ -227,6 +228,7 @@ CLAIMS = (
     'B3sumVerify.Delivery.hash_to_stdout',
     'B3sumVerify.Input.printed',
     'B3sumVerify.Input.printable',
+    *locked.CLAIMS,
 )
 LINUX_CLAIMS = (
     'B3sumVerify.Cache.full',
@@ -330,6 +332,7 @@ DEFINITIONS = (
     'B3sumVerify.Delivery.Receipt',
     'B3sumVerify.Delivery.Settles',
     'B3sumVerify.Delivery.emit',
+    *locked.DEFINITIONS,
 )
 LINUX_DEFINITIONS = (
     'b3sum_api.file_end.cached_then_plain',
@@ -341,6 +344,34 @@ LINUX_DEFINITIONS = (
 
 SIGNATURES = """import Claims
 open Aeneas Aeneas.Std Result b3sum_api B3sumVerify
+
+#check (CoreDigest.equal : ∀ x y : actual_api.Hash,
+    actual_api.Hash.Insts.CoreCmpPartialEqHash.eq x y = ok (decide (x = y)))
+#check (Serial.consistent : ∀ p, Serial.Lower (Serial.reference p) ∧ (Serial.reference p).detect = ok p)
+#check (Serial.hash_with : ∀ [m : actual_api.Machine], Serial.Lower m →
+    ∀ (mode : actual_api.Mode) (x : S U8), ∃ h,
+      actual_api.convenience.hash_with mode x = ok h ∧ h.val.map byte =
+        (Blake3.blake3 (Serial.modeDomain mode).key (Serial.modeDomain mode).mode (bytes x.val) 32).data.toList)
+#check (Locked.no_pool : ∀ [m : actual_api.Machine] [pool : pool_api.Replies] (other : B3sumRuntime),
+    Serial.Lower m → ∀ mode, Locked.Fits mode → ∀ (x : S U8) (w : Usize),
+      pool.width = ok w → (x.val.length < 524288 ∨ w = 1#usize) →
+      ∃ d, Locked.run other mode x = ok d ∧ d.val.map byte = c2spDigest mode x.val)
+#check (Locked.returned : ∀ [actual_api.Machine] [pool_api.Replies] [files : FileCalls]
+    (other : B3sumRuntime) display expected res a o last b,
+    @check.emit_checked_result (Locked.link other) files display expected res a o = ok (.Ok b,last) →
+      (b = true ↔ res = .Ok expected))
+#check (Locked.verdict : ∀ [m : actual_api.Machine] [pool_api.Replies] [FileCalls] (other : B3sumRuntime),
+    Serial.Lower m → ∀ mode, Locked.Fits mode → ∀ x, pool_api.use_pool_for (Slice.len x) = ok false →
+      ∀ display expected a o last b, Locked.checkRun other mode x display expected a o = ok (.Ok b,last) →
+        (b = true ↔ expected.val.map byte = c2spDigest mode x.val))
+#check (Locked.stdout : ∀ [m : actual_api.Machine] [pool_api.Replies] [FileCalls] (other : B3sumRuntime),
+    Serial.Lower m → ∀ mode, Locked.Fits mode → ∀ (x : S U8), pool_api.use_pool_for x.len = ok false →
+      ∀ (a : Args) (len : U64) fmt p v, a.command = .Hash len 0#u64 fmt → len.val ≤ 32 →
+        (Layout.named fmt → @Layout.Visible other p v) →
+        ∀ o : output.OutBuf, o.poisoned = false → o.buf.val.length ≤ 32768 →
+        32768 + (Layout.record fmt v ((c2spDigest mode x.val).take len.val)).length ≤ UScalar.max .Usize →
+        Args.is_standard_32 a = ok true ∧ Delivery.Settles o
+          (Layout.record fmt v ((c2spDigest mode x.val).take len.val)) (Locked.printRun other mode x p a o))
 
 #check (runtime_consistent :
     ∃ rt : B3sumRuntime, Blake3Contract rt ∧ HostContract rt)
@@ -732,7 +763,8 @@ def check_profile_delta(dev_dir: Path, rel_dir: Path, target: str) -> dict:
 def input_digest() -> str:
     paths = [ROOT / n for n in ('Cargo.lock', 'Cargo.toml', 'build.rs', 'build_version.rs')]
     paths += list((ROOT / 'src').rglob('*.rs')) + list(VER.rglob('*.lean'))
-    paths += [VER / script for script in ('check.py', 'certificate.py', 'run.py', 'output_lower.py', 'controls.py', 'examples.py')]
+    paths += [VER / script for script in ('check.py', 'certificate.py', 'run.py', 'output_lower.py',
+                                         'controls.py', 'examples.py', 'locked.py', 'core_equality.py')]
     entries = {p.relative_to(ROOT).as_posix(): sha256(p.read_bytes()).hexdigest() for p in paths if p.is_file()}
     return sha256(json.dumps(entries, sort_keys=True).encode()).hexdigest()
 
@@ -850,12 +882,7 @@ def external_templates(folder: Path, target: str) -> dict:
                                        if linux(target) else
                                        '6247199140086159e33749f32bc224eaa0307f4771e009cdb9d6297e016a3b44'),
     }
-    assert {p.name for p in folder.glob('*_Template.lean')} == set(expected)
-    for file, want in expected.items():
-        body = re.sub(r'/-.*?-/', '', (folder / file).read_text(), flags=re.S)
-        got = sha256(' '.join(body.split()).encode()).hexdigest()
-        assert got == want, f'review {file}: {got}'
-    return expected
+    return locked.templates(folder, expected)
 
 
 def output_sources(folder: Path) -> None:
@@ -869,29 +896,35 @@ def output_sources(folder: Path) -> None:
         assert translated.count(symbol) == 1, symbol
 
 
-def proof_order(target: str, stop_after: str | None = None) -> tuple[str, ...]:
-    """Build all modules for a certificate. Fault controls recompile the
-    whole changed Rust and the target's imports, not unrelated proofs.
-    There is no fallback to oleans from the positive run.
+def plan(target: str, stop_after: str | None = None) -> tuple[tuple[str, ...], set[str]]:
+    """Discover the required extractions and all prerequisite proofs from
+    imports. No fallback to oleans from a successful run, even for controls.
     """
     order = MODULES + (LINUX_MODULES if linux(target) else ())
+    assert stop_after is None or stop_after in order, (target, stop_after)
+    needed = {stop_after or order[-1]}
+    generated = {'B3sum/Funs', 'Api/Funs', 'Pool/Funs'}
+    for i in reversed(range(len(order))):
+        name = order[i]
+        if name not in needed:
+            continue
+        src = locked.lean_root(VER, name, target) / f'{name}.lean'
+        for dep in re.findall(r'^(?:public )?import ([\w.]+)', src.read_text(), re.M):
+            path = dep.replace('.', '/')
+            assert path in order[:i] or path in generated or path in {'Aeneas', 'Blake3', 'Checked'}, (name, dep)
+            needed.add(path)
     if stop_after is None:
-        return order
-    assert stop_after in order, (target, stop_after)
-    needed = {stop_after}
-    for m in reversed(order):
-        if m in needed:
-            imports = re.findall(r'^(?:public )?import ([\w.]+)', (VER / f'{m}.lean').read_text(), re.M)
-            for dep in set(imports) - {'Checked', 'Blake3', 'B3sum.Funs', 'Aeneas'}:
-                assert dep in order[:order.index(m)], (m, dep)
-                needed.add(dep)
-    return tuple(m for m in order if m in needed)
+        assert set(order) | generated <= needed, 'unreachable proofs or Rust translation'
+    return tuple(m for m in order if m in needed), generated & needed
 
 
-def verify_profile(prof: str, target: str, out_dir: Path, src_root: Path, env: dict, aeb: Path, leanbin: Path, *, stop_after: str | None = None):
+def proof_order(target: str, stop_after: str | None = None) -> tuple[str, ...]:
+    return plan(target, stop_after)[0]
+
+
+def application(prof: str, target: str, out_dir: Path, src_root: Path, env: dict):
     w = out_dir / prof
-    w.mkdir(parents=True)
-    for d in ('raw', 'adapted', 'gen/B3sum', 'obj/B3sum', 'obj/spec'):
+    for d in ('raw', 'adapted', 'gen/B3sum'):
         (w / d).mkdir(parents=True)
     target_dir = out_dir / 'cargo-target'
     c_env = dict(env, CARGO_TARGET_DIR=str(target_dir))
@@ -937,6 +970,25 @@ def verify_profile(prof: str, target: str, out_dir: Path, src_root: Path, env: d
     check_readers(raw)
     output_shapes(raw)
     (w / 'gen/B3sum/Funs.lean').write_text(bind_funs(raw))
+    return inputs, edits, templates
+
+
+def verify_profile(prof: str, target: str, out_dir: Path, src_root: Path, env: dict, aeb: Path, leanbin: Path,
+                   *, stop_after: str | None = None, core_fault=None):
+    w = out_dir / prof
+    w.mkdir(parents=True)
+    (w / 'obj').mkdir()
+    modules, slices = plan(target, stop_after)
+    assert core_fault is None or (stop_after and 'Api/Funs' in slices)
+    if 'B3sum/Funs' in slices:
+        inputs, edits, templates = application(prof, target, out_dir, src_root, env)
+    if 'Api/Funs' in slices:
+        core = locked.extract(run, w, src_root, prof, target, env, pool=False, fault=core_fault)
+    if 'Pool/Funs' in slices:
+        pool = locked.extract(run, w, src_root, prof, target, env, pool=True)
+    if slices == {'B3sum/Funs', 'Api/Funs', 'Pool/Funs'}:
+        callers = locked.match_callers(w / 'raw', w / 'Api', w / 'Pool', core['package']['index'])
+        assert pool['inputs']['src/main.rs'] == inputs['src/main.rs']
 
     libs = [str(w / 'obj'), str(aeb / '.lake/build/lib/lean')]
     for pkg in sorted((aeb / '.lake/packages').iterdir()):
@@ -954,13 +1006,22 @@ def verify_profile(prof: str, target: str, out_dir: Path, src_root: Path, env: d
 
     compile_lean(VER / 'spec' / 'Blake3.lean', w / 'obj' / 'Blake3.olean', w / 'Blake3.log', root=VER / 'spec')
     compile_lean(VER / 'Checked.lean', w / 'obj' / 'Checked.olean', w / 'Checked.log', root=VER)
-    for m in ('TypesExternal', 'Types', 'FunsExternal', 'Funs'):
-        compile_lean(w / 'gen' / 'B3sum' / f'{m}.lean', w / 'obj' / 'B3sum' / f'{m}.olean', w / f'B3sum.{m}.log', root=w / 'gen')
+    app = ('B3sum/TypesExternal', 'B3sum/Types', 'B3sum/FunsExternal', 'B3sum/Funs')
+    for group in (app, locked.API, locked.POOL):
+        if group[-1] not in slices:
+            continue
+        for m in group:
+            root = w / 'gen' if (w / 'gen' / f'{m}.lean').is_file() else locked.lean_root(VER, m, target)
+            obj = w / 'obj' / f'{m}.olean'
+            obj.parent.mkdir(parents=True, exist_ok=True)
+            compile_lean(root / f'{m}.lean', obj, w / (m.replace('/', '.') + '.log'), root=root)
 
     axioms = {}
-    modules = proof_order(target, stop_after)
     for m in modules:
-        out = compile_lean(VER / f'{m}.lean', w / 'obj' / f'{m}.olean', w / f'{m}.log', root=VER)
+        root = locked.lean_root(VER, m, target)
+        obj = w / 'obj' / f'{m}.olean'
+        obj.parent.mkdir(parents=True, exist_ok=True)
+        out = compile_lean(root / f'{m}.lean', obj, w / (m.replace('/', '.') + '.log'), root=root)
         if m in ('Claims', 'LinuxClaims'):
             axioms.update(check_axioms(out, CLAIMS if m == 'Claims' else LINUX_CLAIMS))
         if stop_after == m:
@@ -978,6 +1039,7 @@ def verify_profile(prof: str, target: str, out_dir: Path, src_root: Path, env: d
         'inputs': inputs,
         'output_lower': edits,
         'external_templates': templates,
+        'core': core, 'pool': pool, 'joined': callers,
         'claims': len(claims),
         'axioms': axioms,
         'funs_sha256': sha256((w / 'gen' / 'B3sum' / 'Funs.lean').read_bytes()).hexdigest(),
@@ -998,8 +1060,8 @@ def verify_profile(prof: str, target: str, out_dir: Path, src_root: Path, env: d
         replay_info = certificate.replay(ndjson, digest, claims, defs_for(target))
         rec['certificate'] = replay_info
         rec['examples'] = examples.verify(run, default_target(), prof, src_root, w, leanbin, l_env)
-        print(f'[b3sum-verify] {prof}: {rec["examples"]["rows"]} actual CLI comparisons '
-              f'on host {rec["examples"]["host"]}', flush=True)
+        print(f'[b3sum-verify] {prof}: {rec["examples"]["rows"]} output and '
+              f'{rec["examples"]["check_rows"]} checkfile comparisons on host {rec["examples"]["host"]}', flush=True)
     return rec
 
 
@@ -1022,6 +1084,10 @@ def main():
         results[prof] = verify_profile(prof, target, out_dir, ROOT, env, aeb, leanbin)
     assert results['dev']['inputs'] == results['release']['inputs']
     assert results['dev']['examples'] == results['release']['examples']
+    for part in ('core', 'pool'):
+        assert results['dev'][part]['inputs'] == results['release'][part]['inputs']
+    assert results['dev']['core']['package'] == results['release']['core']['package']
+    assert results['dev']['joined'] == results['release']['joined']
     for key in ('hex', 'delimiter', 'error_sites'):
         assert results['dev']['output_lower'][key] == results['release']['output_lower'][key], key
     delta = check_profile_delta(out_dir / 'dev', out_dir / 'release', target)
@@ -1033,6 +1099,7 @@ def main():
         'claims': len(claims_for(target)),
         'definitions': len(defs_for(target)),
         'profile_delta': delta,
+        'core_delta': locked.profile_delta(out_dir / 'dev/gen', out_dir / 'release/gen', target),
         'profiles': results,
     }
     (out_dir / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')

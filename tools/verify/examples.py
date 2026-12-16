@@ -4,7 +4,7 @@ This is differential testing, not a premise or a theorem about a binary.
 On a cross-target extraction the recorded CLI target is still the host.
 """
 from hashlib import sha256
-from itertools import product
+from itertools import combinations, product
 import json
 from pathlib import Path
 import subprocess
@@ -46,10 +46,44 @@ def compare(binary: Path, text: str, work: Path, env: dict) -> int:
     return count
 
 
+def candidates(text: str) -> list[bytes]:
+    """Independent 32-byte cases and answers for the Lean integer expression."""
+    bits = [()] + [(i,) for i in range(256)] + list(combinations(range(0, 256, 64), 2))
+    inputs = []
+    for changes, line in zip(bits, text.splitlines(), strict=True):
+        candidate = bytearray(EMPTY)
+        for bit in changes:
+            candidate[bit // 8] ^= 1 << (bit % 8)
+        row, accepted = json.loads(line)
+        assert row == list(candidate) and all(type(b) is int for b in row)
+        assert accepted is (not changes), f'wrong comparison: {changes}'
+        inputs.append(bytes(candidate))
+    return inputs
+
+
+def checkfile(binary: Path, text: str, work: Path, env: dict) -> int:
+    inputs = candidates(text)
+    with tempfile.TemporaryDirectory(dir=work) as tmp:
+        (Path(tmp) / 'empty').write_bytes(b'')
+        for rows in (inputs[:1], inputs):
+            (Path(tmp) / 'sums').write_text(''.join(d.hex() + '  empty\n' for d in rows))
+            errors = len(rows) - 1
+            warning = f'b3sum: WARNING: {errors} computed checksums did NOT match\n'.encode() if errors else b''
+            for quiet in ([], ['--quiet']):
+                args = [binary, '--check', *quiet, 'sums']
+                p = subprocess.run(args, cwd=tmp, env=dict(env, HOME=tmp), stdin=subprocess.DEVNULL,
+                                   capture_output=True, timeout=30)
+                assert p.returncode == int(bool(errors)) and p.stderr == warning, (p.returncode, p.stderr[:512])
+                assert p.stdout == (b'' if quiet else b'empty: OK\n') + b'empty: FAILED\n' * errors
+    return len(inputs)
+
+
 def verify(run, host: str, prof: str, root: Path, w: Path, leanbin: Path, env: dict) -> dict:
     script = root / 'tools/verify/fixtures/Compare.lean'
     rows = run([leanbin / 'lean', '-DwarningAsError=true', '--run', script], cwd=w,
                env=env, out=w / 'examples.log', timeout=120)
+    equality = run([leanbin / 'lean', '-DwarningAsError=true', '--run', script.with_name('Equal.lean')],
+                   cwd=w, env=env, out=w / 'equality.log', timeout=120)
     # A separate host build, not a Charon target directory or a binary
     # installed on the system. No build artifacts inside the checkout.
     with tempfile.TemporaryDirectory(dir=w) as cargo:
@@ -59,4 +93,6 @@ def verify(run, host: str, prof: str, root: Path, w: Path, leanbin: Path, env: d
         run(cmd, cwd=root, env=dict(env, CARGO_TARGET_DIR=cargo), out=w / 'cli-build.log', timeout=240)
         binary = Path(cargo) / host / ('debug' if prof == 'dev' else 'release') / 'b3sum'
         count = compare(binary, rows, w, env)
-    return {'host': host, 'rows': count, 'sha256': sha256(rows.encode()).hexdigest()}
+        matches = checkfile(binary, equality, w, env)
+    return {'host': host, 'rows': count, 'sha256': sha256(rows.encode()).hexdigest(),
+            'check_rows': matches, 'check_sha256': sha256(equality.encode()).hexdigest()}

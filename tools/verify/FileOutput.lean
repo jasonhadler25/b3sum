@@ -27,7 +27,7 @@ theorem printed [rt : B3sumRuntime] [files : FileCalls] (hb : Blake3Contract rt)
       Delivery.Settles o (Layout.record fmt v ((c2spDigest m (endBuf.deref.val ++ more)).take len.val))
         (Delivery.emit answer.hash p a o) := by
   obtain ⟨answer,run,c⟩ := finish hb m f buf endBuf eof seq pool more after read choose suffix fit
-  obtain ⟨xs,eq,route⟩ := Layout.print hb answer.hash a len _ fmt p v cmd short shown
+  obtain ⟨xs,eq,route⟩ := Layout.print hb.hash_as_bytes_exact answer.hash a len _ fmt p v cmd short shown
   rw [c.1] at eq
   exact ⟨answer,run,c,Delivery.of_route hp cap size eq route⟩
 

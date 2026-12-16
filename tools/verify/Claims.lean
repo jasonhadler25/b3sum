@@ -6,6 +6,7 @@ import Outboard
 import ReadBack
 import FileResult
 import FileOutput
+import Positioned
 
 #print axioms B3sumVerify.runtime_consistent
 #print axioms B3sumVerify.args_output_format_exact
@@ -137,3 +138,49 @@ import FileOutput
 #print axioms B3sumVerify.Delivery.hash_to_stdout
 #print axioms B3sumVerify.Input.printed
 #print axioms B3sumVerify.Input.printable
+#print axioms Schedule.threshold
+#print axioms Schedule.decision
+#print axioms Schedule.below
+#print axioms Schedule.one_worker
+#print axioms CoreDigest.exact_block
+#print axioms CoreDigest.bytes
+#print axioms CoreDigest.equal
+#print axioms CoreDigest.array
+#print axioms CoreDigest.slice
+#print axioms Split.left_len
+#print axioms Split.walk
+#print axioms Split.refused
+#print axioms Walk.root_children
+#print axioms Walk.hash
+#print axioms Walk.realized
+#print axioms OneBlock.KeyLoad.load
+#print axioms OneBlock.KeyLoad.layout
+#print axioms OneBlock.Encode.output
+#print axioms Serial.parent_call
+#print axioms Serial.parent
+#print axioms Serial.single_call
+#print axioms Serial.wide_threshold
+#print axioms Serial.degree
+#print axioms Serial.batches
+#print axioms Serial.route
+#print axioms Serial.consistent
+#print axioms Serial.on_platform
+#print axioms Serial.from_platform
+#print axioms Serial.cold
+#print axioms Serial.regular
+#print axioms Serial.context
+#print axioms Serial.domain_ready
+#print axioms Serial.key
+#print axioms Serial.hash_with
+#print axioms Serial.hash
+#print axioms B3sumVerify.Locked.key_map
+#print axioms B3sumVerify.Locked.serial_digest
+#print axioms B3sumVerify.Locked.calls
+#print axioms B3sumVerify.Locked.digest
+#print axioms B3sumVerify.Locked.no_pool
+#print axioms B3sumVerify.Locked.returned
+#print axioms B3sumVerify.Locked.verdict
+#print axioms B3sumVerify.Locked.quiet
+#print axioms B3sumVerify.Locked.stdout
+#print axioms B3sumVerify.Locked.positioned
+#print axioms B3sumVerify.Locked.file_verdict

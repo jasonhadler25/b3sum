@@ -1,6 +1,6 @@
 """Planted semantic Rust fault controls for b3sum Lean 4 verification (Rule #6).
 
-Each control mutates one line of b3sum's Rust source in a temporary copy,
+Each control mutates one operation of b3sum or the locked core in a temporary copy,
 re-extracts with Charon + Aeneas, and proves that Lean rejects the proof in
 the exact intended module (NOT in Charon, Aeneas, rustc, or a timeout).
 
@@ -377,17 +377,66 @@ LINUX_CONTROLS = (
 )
 
 
+# core/src/... denotes a fresh package copy staged after archive checks.
+# The source of each comparison is Rust's actual inline integer template.
+SERIAL_CONTROLS = (
+    ('pool_threshold', 'src/main.rs', 'len >= POOL_LEN && actual > 1',
+     'len > POOL_LEN && actual > 1', 'Schedule', 'dev'),
+    ('pool_start', 'src/main.rs', 'else if len >= POOL_START_LEN {',
+     'else if len > POOL_START_LEN {', 'Schedule', 'release'),
+    ('pool_init', 'src/main.rs', 'init_pool_inner(MAX_THREADS, false) > 1',
+     'init_pool_inner(MAX_THREADS, true) > 1', 'Schedule', 'dev'),
+    ('serial_choice', 'src/main.rs', 'if use_pool_for(bytes.len()) {',
+     'if !use_pool_for(bytes.len()) {', 'Join', 'release'),
+    ('compare_self', 'core/src/lib.rs', 'ct::eq_32(&self.0, &other.0)',
+     'ct::eq_32(&self.0, &self.0)', 'Compare', 'dev'),
+    ('compare_wrong_size', 'core/src/ct.rs', 'b.try_into() else {\n        return false;',
+     'b.try_into() else {\n        return true;', 'Compare', 'release'),
+    ('parent_counter', 'core/src/tree.rs', 'u8::try_from(crate::BLOCK_LEN).unwrap(), 0, self.flags',
+     'u8::try_from(crate::BLOCK_LEN).unwrap(), 1, self.flags', 'Parent', 'release'),
+    ('parent_flags', 'core/src/tree.rs', 'self.flags | crate::PARENT | crate::ROOT',
+     'self.flags | crate::PARENT & crate::ROOT', 'Parent', 'dev'),
+    ('tree_start', 'core/src/tree.rs', 'k.parent_root(&root_children(k, input, 0, 0))',
+     'k.parent_root(&root_children(k, input, 0, 1))', 'Walk/Hash', 'dev'),
+    ('turn_boundary', 'core/src/lib.rs', 'platform, input.len() >= SME2_SIZED_LEN',
+     'platform, input.len() > SME2_SIZED_LEN', 'Platform', 'release'),
+    ('load_key', 'core/src/platform.rs', '*word = u32::from_le_bytes(*chunk);',
+     '*word = u32::from_le_bytes(*chunk) ^ 1;', 'Key', 'dev'),
+    ('context_domain', 'core/src/throughput.rs', 'context.as_bytes(), IV, DERIVE_KEY_CONTEXT)',
+     'context.as_bytes(), IV, DERIVE_KEY_CONTEXT | 1)', 'Modes', 'release'),
+    ('serial_flags', 'core/src/convenience.rs', 'crate::hash_serial_cold(input, key, flags)',
+     'crate::hash_serial_cold(input, key, 0)', 'Modes', 'dev'),
+)
+ARM_COMPARE = (
+    ('compare_lane', 'core/src/ct.rs', 'ldp {b1}, {t}, [{b}, #16]',
+     'ldp {b1}, {t}, [{b}]', 'Compare', 'dev'),
+    ('compare_cancel', 'core/src/ct.rs', 'orr {a1}, {a1}, {b0}',
+     'eor {a1}, {a1}, {b0}', 'Compare', 'release'),
+)
+INTEL_COMPARE = (
+    ('compare_lane', 'core/src/ct.rs', 'xor {tmp}, qword ptr [{b} + 24]',
+     'xor {tmp}, qword ptr [{b} + 16]', 'Compare', 'dev'),
+    ('compare_cancel', 'core/src/ct.rs', 'or  {acc}, {tmp}",\n                "test {acc}, {acc}',
+     'xor {acc}, {tmp}",\n                "test {acc}, {acc}', 'Compare', 'release'),
+)
+
+
+def serial_cases(target: str):
+    return SERIAL_CONTROLS + (ARM_COMPARE if check.locked.arm(target) else INTEL_COMPARE)
+
+
 def cases_for(target: str):
-    return CONTROLS + (LINUX_CONTROLS if check.linux(target) else ())
+    return CONTROLS + (LINUX_CONTROLS if check.linux(target) else ()) + serial_cases(target)
 
 
 # As in BLAKE3 tools/verify/api/control_result.py, require a positive
 # proof diagnostic, not just a process that exited unsuccessfully.
 _LOCATION = re.compile(r'^(.+\.lean):\d+:\d+: error(?:\([^)]*\))?: (.*)$')
 _UNLOCATED = re.compile(r'(?:^|:)\s*error(?:\([^)]*\))?:', re.I)
-_SECONDARY = {'This simp argument is unused:', 'unused termination hints, function is not recursive'}
+_SECONDARY = {'This simp argument is unused:', 'unused termination hints, function is not recursive',
+              '`simp` made no progress'}
 _PROOF_ERRORS = ('unsolved goals', 'Tactic `', 'Type mismatch', 'Application type mismatch',
-                 'Not a definitional equality: the left-hand side', 'omega could not', '`simp` made no progress')
+                 'Not a definitional equality: the left-hand side', 'omega could not')
 _INVALID = ('timeout', 'timed out', 'maximum number of steps', 'maximum number of heartbeats',
             'maximum recursion depth', 'deep recursion', 'excessive memory consumption',
             'out of memory', 'stack overflow', 'unknown identifier', 'unknown constant',
@@ -493,7 +542,7 @@ STRICT_CONTEXT = {
 }
 
 
-def require_strict_goal(name: str, output: str) -> None:
+def require_disagreement(name: str, output: str, expected: tuple[str, str], witness: str = '') -> None:
     lines = output.splitlines()
     errors = [(i, m[2]) for i, line in enumerate(lines) if (m := _LOCATION.match(line))]
     count = 0
@@ -506,11 +555,54 @@ def require_strict_goal(name: str, output: str) -> None:
         context, _, goals = '\n'.join(lines[i+1:end]).partition('⊢')
         first = re.split(r'(?m)^case |^⊢', goals, maxsplit=1)[0]
         goal = ' '.join(first.split())
-        assert all(term in goal for term in STRICT_GOALS[name]), (name, goal[:800])
-        assert STRICT_CONTEXT.get(name, '') in ' '.join(context.split()), name
+        assert all(term in goal for term in expected), (name, goal[:800])
+        assert witness in ' '.join(context.split()), name
         count += 1
     # Both sides of the retry test and both forms of Cow are checked.
     assert count == (2 if name in ('stdout_retry_other', 'path_skip_backslash') else 1), (name, count)
+
+
+def require_strict_goal(name: str, output: str) -> None:
+    require_disagreement(name, output, STRICT_GOALS[name], STRICT_CONTEXT.get(name, ''))
+
+
+# When Lean reduces one side using a hypothesis, require the hypothesis
+# too. e.g. the wrong threshold demands at most one worker *at* 512 KiB.
+SERIAL_GOALS = {
+    'pool_threshold': ('↑n ≤ 524288', '→ ↑w ≤ 1'),
+    'pool_start': ('if 4194304 < ↑n', 'if 4194304 ≤ ↑n'),
+    'pool_init': ('Replies.initializePool 1024#usize true', 'Replies.initializePool 1024#usize false'),
+    'serial_choice': ('blake3_servil.throughput.update_multithreaded hasher x', '= serial mode x'),
+    'compare_self': ('ok (decide (x = x))', 'ok (decide (x = y))'),
+    'compare_wrong_size': ('ok true', '= ok false'),
+    'parent_counter': ('(joined l r) 64#u8 1#u64', '(joined l r) 64#u8 0#u64'),
+    'parent_flags': ('k.flags ||| 4#u8 &&& 8#u8', 'k.flags ||| 4#u8 ||| 8#u8'),
+    'tree_start': ('tree.root_children ops k x 0#usize 1#u64', 'Blake3.parentNode d.key d.mode'),
+    'turn_boundary': ('Slice.len x > 16384#usize', '16384 ≤ (↑x).length'),
+    'load_key': ('from_le_bytes (split p)[k] ^^^ 1#u32', 'from_le_bytes (↑(split p))[k])'),
+    'context_domain': ('32#u8 ||| 1#u8', 'hash_serial s IV i1'),
+    'serial_flags': ('hash_serial_cold x k 0#u8', '= ok h'),
+    'compare_cancel': ('load q 16 eq32._proof_3 = load p 24 eq32._proof_4 ^^^ load q 24',
+                       'load p 24 ⋯ = load q 24 ⋯'),
+}
+SERIAL_CONTEXT = {
+    'pool_threshold': 'small : 524288 ≤ ↑n',
+    'serial_choice': 'pool_api.use_pool_for (Slice.len x) = ok false',
+    'compare_wrong_size': 'bad : ¬y.len = 32#usize',
+    'tree_start': 'tree.root_children ops k x 0#usize 0#u64 = ok',
+    'context_domain': 'run : hash_serial s IV 32#u8 = ok h',
+    'serial_flags': 'run : hash_serial_cold x k f = ok h',
+}
+
+
+def serial_goals(target: str):
+    wrong = 8 if check.locked.arm(target) else 16
+    return SERIAL_GOALS | {'compare_lane': (f'load p 24 eq32._proof_4 = load q {wrong} ',
+                                              'load p 24 ⋯ = load q 24 ⋯')}
+
+
+def require_serial_goal(name: str, target: str, output: str) -> None:
+    require_disagreement(name, output, serial_goals(target)[name], SERIAL_CONTEXT.get(name, ''))
 
 
 def copy_crate(dst: Path) -> None:
@@ -531,37 +623,52 @@ def run_control(ctrl, target: str, work_root: Path, env: dict, aeb: Path, leanbi
     csrc = cdir / 'src_copy'
     cout = cdir / 'out'
     copy_crate(csrc)
-    fpath = csrc / rel
-    text = fpath.read_text()
-    count = text.count(old)
-    assert count == 1, f'control {name}: expected 1 match in {rel}, got {count}'
-    fpath.write_text(text.replace(old, new, 1))
+    fault = None
+    if rel.startswith('core/'):
+        fault = (rel.removeprefix('core/'), old, new)
+        expected_change = 'Api/Digest' if name in ('compare_cancel', 'compare_lane') else 'Api/Funs'
+    else:
+        fpath = csrc / rel
+        text = fpath.read_text()
+        count = text.count(old)
+        assert count == 1, f'control {name}: expected 1 match in {rel}, got {count}'
+        fpath.write_text(text.replace(old, new, 1))
+        expected_change = 'Pool/Funs' if expected_mod == 'Schedule' else 'B3sum/Funs'
 
     # Same translation, target, profile, binder and Lean flags as the baseline.
     # Only a module-specific Lean failure is even a candidate for evidence.
+    proofs, generated = check.plan(target, expected_mod)
     try:
-        check.verify_profile(prof, target, cout, csrc, env, aeb, leanbin, stop_after=expected_mod)
+        check.verify_profile(prof, target, cout, csrc, env, aeb, leanbin,
+                             stop_after=expected_mod, core_fault=fault)
     except check.LeanFailure as failure:
         evidence = proof_error(failure, expected_mod)
         obj = cout / prof / 'obj'
-        if not evidence or not (obj / 'B3sum/Funs.olean').is_file() or (obj / (expected_mod + '.olean')).exists():
+        ready = all((obj / (m + '.olean')).is_file() for m in (*generated, *proofs[:-1]))
+        if not evidence or not ready or (obj / (expected_mod + '.olean')).exists():
             raise AssertionError(f'{name}: expected a proof error in {expected_mod}; see {cout / prof}') from failure
         if name in INPUT_GOALS:
             require_input_goal(name, evidence, failure.output)
         if ctrl in OUTPUT_CONTROLS or name in STRICT_GOALS:
             require_strict_goal(name, failure.output)
+        if ctrl in serial_cases(target):
+            require_serial_goal(name, target, failure.output)
     else:
         raise AssertionError(f'{name}: survived in {expected_mod}')
 
-    def funs(root):
-        text = (root / prof / 'gen/B3sum/Funs.lean').read_text()
+    def funs(root, m):
+        text = (root / prof / 'gen' / (m + '.lean')).read_text()
         return re.sub(r'/-.*?-/', '', text, flags=re.S)
 
-    assert funs(cout) != funs(baseline), f'{name}: no change to translated functions'
+    if 'Api/Funs' in generated:
+        generated.add('Api/Digest')
+    changed = {m for m in generated if funs(cout, m) != funs(baseline, m)}
+    assert changed == {expected_change}, f'{name}: unexpected translated changes: {changed}'
     elapsed = round(time.monotonic() - t0, 2)
     print(f'[control] PASS {name} ({prof}) -> {evidence} ({elapsed}s)', flush=True)
     return {'name': name, 'profile': prof, 'rejected_in': expected_mod, 'rc': 1,
-            'diagnostic': evidence, 'seconds': elapsed}
+            'diagnostic': evidence, 'seconds': elapsed, 'changed': expected_change,
+            'changed_sha256': check.sha256(funs(cout, expected_change).encode()).hexdigest()}
 
 
 def check_baseline(path: Path, target: str) -> str:
@@ -569,6 +676,7 @@ def check_baseline(path: Path, target: str) -> str:
     assert info['target'] == target and info['spec_sha256'] == check.SPEC_SHA256
     assert info['input_sha256'] == check.input_digest(), 'baseline out of date; rerun check.py'
     assert info['profile_delta'] == check.check_profile_delta(path / 'dev', path / 'release', target)
+    assert info['core_delta'] == check.locked.profile_delta(path / 'dev/gen', path / 'release/gen', target)
     for prof in ('dev', 'release'):
         data = info['profiles'][prof]
         assert data['target'] == target and data['profile'] == prof
@@ -577,6 +685,7 @@ def check_baseline(path: Path, target: str) -> str:
         assert data['funs_sha256'] == check.sha256((path / prof / 'gen/B3sum/Funs.lean').read_bytes()).hexdigest()
         assert data['types_sha256'] == check.sha256((path / prof / 'gen/B3sum/Types.lean').read_bytes()).hexdigest()
         assert data['external_templates'] == check.external_templates(path / prof / 'raw', target)
+        check.locked.check_record(path / prof, ROOT, data, target, prof, Path(os.environ['CARGO_HOME']))
         for key, file in [('raw_sha256', 'b3sum.llbc'), ('adapted_sha256', 'adapted/b3sum.llbc')]:
             assert data['output_lower'][key] == check.sha256((path / prof / file).read_bytes()).hexdigest(), file
         cert = data['certificate']
@@ -605,7 +714,7 @@ def run_cases(work_root: Path, target: str, env: dict, aeb: Path, leanbin: Path,
                 if discard:
                     # Preserve the actual rejection log, even when a new
                     # workspace is discarded before the next job starts.
-                    src = work_root / name / 'out' / result['profile'] / (result['rejected_in'] + '.log')
+                    src = work_root / name / 'out' / result['profile'] / (result['rejected_in'].replace('/', '.') + '.log')
                     with (work_root / (name + '.log')).open('xb') as dst:
                         dst.write(src.read_bytes())
                     shutil.rmtree(work_root / name)

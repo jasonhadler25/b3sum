@@ -43,7 +43,7 @@ theorem captured (h : blake3_servil_core.Hash) (a : Args) :
 /-- Exact writes and first-error behavior via the actual `OutBuf` calls,
     not a promise that they succeed. The digest is raw or passed through
     the actual callback, hex loop, and chosen line formatter. -/
-theorem print (hb : Blake3Contract rt) (h : blake3_servil_core.Hash)
+theorem print (access : ∀ x, rt.b3_hash_as_bytes x = ok x) (h : blake3_servil_core.Hash)
     (a : Args) (len seek : U64) (fmt : args.OutputFormat) (p : std.path.Path) (v : Name)
     (cmd : a.command = .Hash len seek fmt) (short : len.val ≤ 32)
     (shown : named fmt → Visible p v) :
@@ -58,12 +58,12 @@ theorem print (hb : Blake3Contract rt) (h : blake3_servil_core.Hash)
     · simp [flatten,record,view,List.map_take]
     · funext o
       simp only [output.print_hash_output,size,convert,choose,core.result.Result.expect,
-        blake3_servil_core.Hash.as_bytes,hb.hash_as_bytes_exact,range,bind_ok,put,endOf,thenIO]
+        blake3_servil_core.Hash.as_bytes,access,range,bind_ok,put,endOf,thenIO]
       apply congrArg (Std.bind _); funext ⟨z,b⟩
       cases z <;> simp [core.result.Result.map_err,P.Insts.CoreOpsFunctionFnOnceTupleTU.call_once,
         err.Error.Insts.CoreConvertFromError.from,Std.bind_tc_eq,done]
   | Text t =>
-    obtain ⟨hex,value,_,body⟩ := hex_request hb h a len seek _ cmd short
+    obtain ⟨hex,value,_,body⟩ := hex_request access h a len seek _ cmd short
     refine ⟨before t v ++ hex :: following t v,layout _ _ _ _ value,?_⟩
     funext o
     simp only [output.print_hash_output,size,convert,choose,core.result.Result.expect,bind_ok]
@@ -87,7 +87,7 @@ theorem hash_record (hb : Blake3Contract rt) (mode : blake3_servil_core.Mode) (i
       flatten xs = record fmt v ((c2spDigest mode input.val).take len.val) ∧
       output.print_hash_output h p a = put xs (endOf fmt) := by
   obtain ⟨h,run,digest⟩ := hash_on_choice hb mode input pool choice
-  obtain ⟨xs,layout,route⟩ := print hb h a len _ fmt p v cmd short shown
+  obtain ⟨xs,layout,route⟩ := print hb.hash_as_bytes_exact h a len _ fmt p v cmd short shown
   refine ⟨?_,h,xs,run,by rwa [digest] at layout,route⟩
   simp [args_is_standard_32_exact,cmd,short]
 

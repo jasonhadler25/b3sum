@@ -10,6 +10,38 @@ The Rust pin is `nightly-2026-11-25` (`739adecd444342128b4ef32cbbd8352856cb1651`
 The specification is the copy from [BLAKE3 at 6ac8736d](https://github.com/servil-software-factory/BLAKE3/blob/6ac8736db36153a994c2316abac5e88ff2ca451a/c2sp/BLAKE3/Blake3.lean),
 BLAKE3 `0d17626c61d735db104858545e5dfc9607704e72b0a6b824e1215254c75db183`.
 
+## Which input does the serial hash actually check?
+
+On a returned `true` from the serial `hash_slice_32` → `emit_checked_result`
+composition, **all 32 expected bytes equal the C2SP digest of that slice**.
+`false` means a mismatch. This covers plain, keyed and derive-key modes.
+It does not assume an honest answer from a library-wide hash or equality
+oracle. A context's UTF-8 length must fit `usize`. Check the exit status
+and use an independently trusted manifest: a matching digest does not tell
+you who supplied it or which file a path names.
+
+- [Schedule.decision](core/Schedule.lean) proves the actual `use_pool_for`
+  selection. At any observed width, slices **below** 512 KiB stay serial;
+  width one suffices at every size. An existing width above one switches
+  at 512 KiB inclusive. Zero means uninitialized: at 4 MiB inclusive the
+  caller requests up to 1,024 workers, then tests the actual reply. The
+  proof does not assume initialization succeeds.
+- [Locked.no_pool](core/Join.lean) proves the digest for the first two
+  cases. `Locked.digest` handles *any* serial selection. Other slots of
+  `B3sumRuntime`, including the parallel methods, remain arbitrary.
+  [Locked.returned](core/Report.lean) does not even require serial selection:
+  for a digest or file error from any source, a returned `true` means the
+  result was exactly `Ok(expected)`, and conversely for a Boolean return.
+  `Locked.verdict` and `Locked.quiet` connect this to the serial digest and
+  the exact quiet success condition. [Locked.file_verdict](core/Positioned.lean)
+  starts at a successful positioned read reporting EOF under the same
+  width/size conditions. It covers the complete **returned** buffer with
+  the correct count and cursor bit, not a presumed length from metadata.
+- [Locked.stdout](core/Report.lean) reaches the standard record and
+  reported write history below. Neither it nor the serial verdict depends
+  on `Blake3Contract` or `HostContract`. The more general theorems for
+  *both* pool choices still require the relevant library contracts.
+
 ## What bytes does a standard hash print?
 
 The byte specification is [Layout.record](Layout.lean). Let `d` be the
@@ -132,14 +164,21 @@ input boundary and the reporting composition, not the full file-to-CLI path.
 
 ## One-command reproduction
 
+Use Python 3.11+ (`tomllib`), `rustup`, `curl`, `tar` with zstd support
+and GNU `timeout` (`brew install coreutils` on macOS). The runner provisions
+the pinned tools on Linux x86-64/AArch64 and macOS arm64. Use a clean Cargo
+cache for the locked packages. Verification reads but never edits registry
+sources. Cross-target extractions also need the pinned nightly's Rust std
+for that target.
+
 ```sh
 python3 tools/verify/run.py                       # both profiles and kernel replays
 python3 tools/verify/run.py --jobs 3 --controls   # include the target's Rust fault controls
 python3 tools/verify/test_verify.py               # fast completeness and pinning tests
 ```
 
-The default is the host target: **130 claims and 64 planted Rust faults**
-for macOS, **138 claims and 68 planted Rust faults** for Linux (CI includes
+The default is the host target: **176 claims and 79 planted Rust faults**
+for macOS, **184 claims and 83 planted Rust faults** for Linux (CI includes
 all Linux claims). For cross-checks with a provisioned Rust std target, use
 `--target x86_64-unknown-linux-gnu`, for example. On cross-target builds
 Charon passes `-Zno-link` to rustc for this binary crate: we check the
@@ -155,6 +194,12 @@ boundaries, plain names and names containing LF and a backslash. The
 unkeyed empty-input digest must also match the official test vector.
 Target, host, comparison count and transcript digest are separate entries
 in the summary. `examples.log` retains the expected bytes as JSON lines.
+[Equal.lean](fixtures/Equal.lean) separately evaluates the target comparison
+for the official empty digest, each of 256 single-bit flips and a common
+bit flipped in any two of four 64-bit words. Python checks all 263 inputs
+and decisions independently. The host `--check` CLI must report the right
+lines, warning and exit status, with and without `--quiet`. These are not
+foreign CPU tests on a cross build.
 
 Use `--out-dir NEW_PATH` outside the checkout to retain `check/summary.json`,
 the two `check/{dev,release}/proof.ndjson` exports, logs and
@@ -165,18 +210,68 @@ checks the target and profile flags in Charon's output, verifies local source
 bytes, checks the adaptations below, and builds the generated functions
 and proofs with warnings as errors. [certificate.py](certificate.py) checks
 required paths in the exported proof terms, including a separate traversal
-from `Delivery.emit` that does not follow theorem bodies. These are syntactic
-dependency checks, not a substitute for checking the statements and terms.
+from `Delivery.emit`, `Locked.printRun` and `Locked.checkRun` that does not
+follow theorem bodies. It rejects calls into the specification or example
+implementations from the linked executions. The proof traversal also
+rejects the old whole-library and host contracts in these serial results.
+These are syntactic dependency checks, not a substitute for checking the
+statements and terms.
 
 A control must change the translated operations, compile all prerequisites
 and reach exit 1 with a proof diagnostic at the designated Lean module.
-The input and new output controls also require the disputed terms in the
-actual failed goal. No credit for lints alone, unrelated mixed errors,
+The input, output and serial controls also require disputed terms in the
+actual failed goal. The 15 serial controls include wrong pool thresholds,
+a changed context flag, a parent counter, a flipped key bit, a digest load
+at the wrong offset and an XOR that lets two differences cancel. No credit for lints alone, unrelated mixed errors,
 compiler/extractor failures, timeouts or crashes. Examples include altering
 a hex digit, double-crediting short writes, a wrong descriptor, losing a
 write error, changing the named-record delimiter and truncating raw output.
 
-## Verified scope (40 unmodified `b3sum` roots, 42 on Linux)
+## Locked source and native boundaries
+
+[locked.py](locked.py) checks the `blake3-servil` → `blake3-servil-core`
+→ `blake3-servil-version` dependency chain against `Cargo.lock`, the three
+SHA-256-pinned `.crate` archives and the unpacked Cargo files. The locked
+version is `0.20.0+5d7c17810c5c5d1cd4ccf6d8df2e6f29d504d822` (core archive
+`7c228752fe5d5886ec5c7ac3b915c969931eb6e5cb340631e3348f8f281726dc`).
+Extract the library as a local crate for both MIR profiles. The isolated
+manifest omits only dev dependencies and sets the caller's abort profiles;
+check the resulting offline dependency resolution. No Rust changes or
+pre-generated Lean function bodies. Match the four application boundaries
+by Rust path, source file, declaration line and opacity against **fresh**
+core and pool extractions. The adapter adds service parameters and qualifies
+shadowed `platform` and `domain` paths with an exact inverse. Account for
+11 checked versus wrapping operations and Arm's extra dev-only prefetch
+check. The two extra slices use unmodified LLBC.
+
+- [Modes](core/Modes.lean) proves `convenience::hash_with`, including
+  first-stage context hashing and the actual little-endian key load. The
+  [serial proof](core/Serial.lean) follows the 16 KiB turn request and
+  uses the returned platform. The [tree proof](core/Walk/Hash.lean) checks
+  the split, counters, scratch ranges, odd tails, ordered children and
+  root selection. [Parent](core/Parent.lean) and [Encode](core/Encode.lean)
+  check all parent arguments and output serialization. The borrowed
+  iterator models in [Api/Calls](core/Api/Calls.lean) supply the mixed
+  `zip` operation missing from the pinned generic prelude.
+- `Serial.Lower` still assumes successful detection and acquisition,
+  the Arm prefetch service on the requested range, the one-chunk worker
+  for inputs through 1,024 bytes, parent compression, and the batch
+  contracts in [Walk/Contract](core/Walk/Contract.lean). Arm has two
+  optional shortcuts; the x86-64 methods actually decline. The witness
+  `Serial.consistent` satisfies the premises; it is not a native kernel.
+  No model of cleanup, concurrency, ABI, raw pointers or performance.
+- [core_equality.py](core_equality.py) reads the locked `ct.rs` inline
+  integer template instead of assuming `Hash::eq`. Its value model uses
+  two readable 32-byte operands, unaligned little-endian loads, distinct
+  scratch registers and the final zero test. [Compare](core/Compare.lean)
+  proves that these actual operations test every byte, including the
+  wrong-length refusal on the slice overload. No timing, physical memory,
+  instruction encoding or register allocation proof.
+
+The generic walk and byte arguments adapt the [BLAKE3 proof at f95876c6](https://github.com/jasonhadler25/BLAKE3/tree/f95876c682f9ef56b4a2644b7f9a89250162ceff/tools/verify/api).
+The Rust here is from **this lockfile**, not that development tree.
+
+## Application scope (40 main-slice roots, 42 on Linux, plus `use_pool_for`)
 
 | Module | `b3sum` Rust functions | Key theorems |
 | --- | --- | --- |
@@ -240,7 +335,7 @@ Aeneas, the JSON reader, Rust borrow semantics or the adapters correct.
 
 ## Explicit boundary & TCB
 
-- **`Blake3Contract`** abstracts `blake3-servil` / `blake3-servil-core` hash, hasher, equality and tree operations. A live hasher needs cumulative input length below 2⁶⁴, including both parts of a split update. No identity assumption on the mutable borrow return: applying it to the updated state must yield the specified state.
+- **`Blake3Contract`** is the general interface for `blake3-servil` / `blake3-servil-core` hash, hasher, equality and tree operations. The linked `Locked` results above use the actual serial and comparator slices instead. A live hasher needs cumulative input length below 2⁶⁴, including both parts of a split update. No identity assumption on the mutable borrow return: applying it to the updated state must yield the specified state.
 - **`ReaderContract`** specifies `OutputReader::fill` for the three modeled modes (`Plain`, `Keyed`, `DeriveKey`), with message length and `position + requested length` below 2⁶⁴. The [BLAKE3 repository](https://github.com/servil-software-factory/BLAKE3) checks related library paths against the same C2SP specification; this suite does not mechanically link that proof to a particular binary or native kernel.
 - **`HostContract`** supplies availability of pool decisions, escaping and formatting where required. It no longer supplies poisoning or hex encoding. The output compositions require only the particular pool choice and (for named output) responses to the lossy path and escape calls. The lower-level `OutBuf` lemmas condition on actual `write_all_stdout` replies; `Delivery` connects those replies to the descriptor model. `is_terminal_hazard` proves the predicate, not the entire escaping implementation.
 - **`FileCalls`** supplies the packet minimum, OS error observations, file reads, `read_capped_with`, `pread_at` and `update_from_counted`. The instantiated `&mut File` and `&mut PreadReader` calls return `(reply, hasher, reader)`, unlike the generic by-value template. The checker verifies both call shapes; the adapter models both writebacks. The `Read` dictionary for `&mut R` delegates to `R`. No proof of allocation, descriptor identity, actual OS cursor movement, file stability, which paths the CLI selects or correctness of any I/O service. `Input.report` explicitly hands the returned hash or converted error to `emit_checked_result`.

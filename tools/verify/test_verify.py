@@ -1,11 +1,13 @@
 """Completeness and pinning unit tests for b3sum's Lean 4 verification suite."""
 from hashlib import sha256
+import io
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -16,7 +18,9 @@ sys.path.insert(0, str(VER))
 import certificate
 import check
 import controls
+import core_equality
 import examples
+import locked
 import output_lower as lower
 import run
 
@@ -28,7 +32,7 @@ class TestB3sumVerify(unittest.TestCase):
         self.assertEqual(sha256(spec.read_bytes()).hexdigest(), check.SPEC_SHA256)
 
     def test_cli_matrix_rejects_drift_and_wrong_bytes(self):
-        self.assertEqual({p.name for p in (VER / 'fixtures').glob('*.lean')}, {'Compare.lean'})
+        self.assertEqual({p.name for p in (VER / 'fixtures').glob('*.lean')}, {'Compare.lean', 'Equal.lean'})
         entries = [[n, size, i, j, list(examples.EMPTY) if (n, size, i, j) == (0, 32, 0, 0) else []]
                    for n, size in examples.SIZES for i in range(3) for j in range(4)]
         lines = [json.dumps(row) for row in entries]
@@ -48,6 +52,184 @@ class TestB3sumVerify(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     examples.compare(Path('b3sum'), text, Path(tmp), {})
 
+    def test_checkfile_comparison_observes_every_bit(self):
+        cases = [examples.EMPTY]
+        # Build the tests independently of the checker using a 256-bit value.
+        little = int.from_bytes(examples.EMPTY, 'little')
+        for i in range(256):
+            cases.append((little ^ (1 << i)).to_bytes(32, 'little'))
+        for i, j in ((0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)):
+            cases.append((little ^ (1 << (i * 64)) ^ (1 << (j * 64))).to_bytes(32, 'little'))
+        lines = [json.dumps([list(c), c == examples.EMPTY]) for c in cases]
+        self.assertEqual(examples.candidates('\n'.join(lines)), cases)
+        self.assertEqual(len(set(cases)), 263)
+        for bad in (lines[:-1], lines + lines[:1], lines[1:], lines[:-1] + [lines[-1].replace('false', 'true')],
+                    [lines[0].replace('true', '1')] + lines[1:], lines[:1] * 263):
+            with self.assertRaises((AssertionError, ValueError)):
+                examples.candidates('\n'.join(bad))
+
+    def test_locked_dependency_chain(self):
+        locked.lock(ROOT)
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            for name in ('Cargo.lock', 'Cargo.toml'):
+                (root / name).write_bytes((ROOT / name).read_bytes())
+            for file, old, new in [('Cargo.lock', pin, '0' * 64) for pin in locked.ARCHIVES.values()] + [
+                    ('Cargo.lock', '"blake3-servil-core",', '"other",'),
+                    ('Cargo.lock', locked.REGISTRY, 'other'), ('Cargo.toml', locked.VERSION, '0.20.0'),
+                    ('Cargo.toml', '"abort"', '"unwind"')]:
+                original = (ROOT / file).read_text()
+                self.assertIn(old, original)
+                (root / file).write_text(original.replace(old, new, 1))
+                with self.subTest(old=old), self.assertRaises(AssertionError):
+                    locked.lock(root)
+                (root / file).write_text(original)
+
+    def test_package_requires_archive_and_unpacked_identity(self):
+        with tempfile.TemporaryDirectory() as d:
+            reg = Path(d)
+            stem = locked.CORE + '-' + locked.VERSION
+            archive = reg / 'cache/index' / (stem + '.crate')
+            archive.parent.mkdir(parents=True)
+            src = reg / 'src/index' / stem / 'src/lib.rs'
+            src.parent.mkdir(parents=True)
+            src.write_bytes(b'body')
+            def pack(paths):
+                with tarfile.open(archive, mode='w:gz') as tf:
+                    for path in paths:
+                        member = tarfile.TarInfo(stem + '/' + path)
+                        member.size = 4
+                        tf.addfile(member, io.BytesIO(b'body'))
+                return sha256(archive.read_bytes()).hexdigest()
+            def read():
+                return locked.package(reg, 'index', locked.CORE)
+            pin = pack(['src/lib.rs'])
+            with self.assertRaisesRegex(AssertionError, 'archive'):
+                read()
+            with patch.dict(locked.ARCHIVES, {locked.CORE: pin}):
+                self.assertEqual(read(), {'src/lib.rs': b'body'})
+                src.write_bytes(b'other')
+                with self.assertRaisesRegex(AssertionError, 'differs'):
+                    read()
+                src.write_bytes(b'body')
+                src.with_name('extra.rs').touch()
+                with self.assertRaisesRegex(AssertionError, 'contents'):
+                    read()
+                src.with_name('extra.rs').unlink()
+                for paths in (['src/lib.rs', 'src/lib.rs'], ['src/../src/lib.rs'], ['src//lib.rs']):
+                    locked.ARCHIVES[locked.CORE] = pack(paths)
+                    with self.assertRaises(AssertionError):
+                        read()
+
+    def test_dependency_calls_cannot_drift_to_other_sources(self):
+        with tempfile.TemporaryDirectory() as temp:
+            app, core, pool = [Path(temp) / p for p in ('app', 'core', 'pool')]
+            for p in (app, core, pool):
+                p.mkdir()
+            impl = ('convenience.hash_with', 'Hash.as_bytes', 'Hash.Insts.CoreCmpPartialEqHash.eq')
+            names = [*impl, 'use_pool_for']
+            lib = f'/cargo/registry/src/cache/{locked.CORE}-{locked.VERSION}/'
+            def methods(folder):
+                def method(name):
+                    local = name == 'use_pool_for'
+                    required = folder == app
+                    namespace = ('' if local else 'blake3_servil_core.') if required else (
+                        'pool_api.' if local else 'actual_api.')
+                    file = 'src/main.rs' if local else (lib if required else '') + 'src/lib.rs'
+                    return dict(lean_name=namespace + name, rust_name=name, is_local=local or not required,
+                                is_opaque=required, lean_file='FunsExternal_Template.lean' if required else 'Funs.lean',
+                                source=dict(file=file, begin_line=5))
+                return [method(n) for n in (names if folder == app else impl if folder == core else names[-1:])]
+            def check_calls():
+                return locked.match_callers(app, core, pool, 'cache')
+            for p in (app, core, pool):
+                (p / 'translation.json').write_text(json.dumps(dict(functions=methods(p))))
+            self.assertEqual(check_calls(), names)
+            for key, value in [('is_local', False), ('is_opaque', True), ('rust_name', 'other'),
+                               ('source', dict(file='src/lib.rs', begin_line=6))]:
+                bodies = methods(core)
+                bodies[0][key] = value
+                (core / 'translation.json').write_text(json.dumps(dict(functions=bodies)))
+                with self.subTest(key=key), self.assertRaises(AssertionError):
+                    check_calls()
+            (core / 'translation.json').write_text(json.dumps(dict(functions=methods(core) * 2)))
+            with self.assertRaises(ValueError):
+                check_calls()
+
+    def test_core_profile_delta_checks_operands_and_arm_guard(self):
+        with tempfile.TemporaryDirectory() as d:
+            a, b = Path(d) / 'dev', Path(d) / 'release'
+            for w in (a, b):
+                for sub in ('Api', 'Pool'):
+                    (w / sub).mkdir(parents=True)
+                    (w / sub / 'Types.lean').touch()
+                    (w / sub / 'Funs.lean').touch()
+                (w / 'Api/Digest.lean').touch()
+            dev = ('len - 1#u64\ncore.num.U64.BITS - 1#u32\ni3 - i4\n1#u64 <<< i5\ni6 * i7\n'
+                   'degree * CHUNK_LEN\ni3 + ahead\ncounter + i6\nln + rn\n'
+                   'tree.TINY * CHUNK_LEN\ntree.SMALL * CHUNK_LEN\n')
+            release = ('lift (Std.U64.wrapping_sub len 1#u64)\nlift (Std.U32.wrapping_sub core.num.U64.BITS 1#u32)\n'
+                       'lift (Std.U32.wrapping_sub i3 i4)\nlift (Std.U64.wrapping_shl 1#u64 i5)\n'
+                       'ok (Std.U64.wrapping_mul i6 i7)\nlift (Std.Usize.wrapping_mul degree CHUNK_LEN)\n'
+                       'lift (Std.Usize.wrapping_add i3 ahead)\nlift (Std.U64.wrapping_add counter i6)\n'
+                       'lift (Std.Usize.wrapping_add ln rn)\nlift (Std.Usize.wrapping_mul tree.TINY CHUNK_LEN)\n'
+                       'lift (Std.Usize.wrapping_mul tree.SMALL CHUNK_LEN)\n')
+            arm, intel = 'aarch64-apple-darwin', 'x86_64-unknown-linux-gnu'
+            (a / 'Api/Funs.lean').write_text(dev)
+            (b / 'Api/Funs.lean').write_text(release)
+            self.assertEqual(locked.profile_delta(a, b, intel)['release_wraps'], 11)
+            with self.assertRaises(AssertionError):
+                locked.profile_delta(a, b, arm)
+            add = '    let i2 ← lift (Std.Usize.wrapping_add CHUNK_LEN 1#usize)'
+            (a / 'Api/Funs.lean').write_text(dev + '    let _ ← CHUNK_LEN + 1#usize\n' + add)
+            (b / 'Api/Funs.lean').write_text(release + add)
+            self.assertTrue(locked.profile_delta(a, b, arm)['prefetch_check'])
+            for old, new in [('CHUNK_LEN', 'BLOCK_LEN'), ('counter i6', 'counter i5'),
+                             ('U32', 'U64'), ('1#usize', '0#usize'), ('wrapping_shl', 'wrapping_shr')]:
+                (b / 'Api/Funs.lean').write_text((release + add).replace(old, new, 1))
+                with self.subTest(old=old), self.assertRaises(AssertionError):
+                    locked.profile_delta(a, b, arm)
+
+    def test_numbered_namespace_binder_and_zip_warning(self):
+        text = ('namespace actual_api\nlet token ← platform.Sme2Turn.take p bit\n'
+                'let p ← platform.Sme2Turn.impl.platform token\nlet k ← domain.Domain.impl.key d\n'
+                'let f ← domain.Domain.impl.flags d\n')
+        bound = locked.bind(text, arm=False, pool=False)
+        self.assertEqual(bound.count('← actual_api.'), 4)
+        self.assertIn('actual_api.platform.Sme2Turn.take p bit', bound)
+        for raw in (text * 2, text.replace('impl.flags', 'flags').replace('domain.Domain.', 'other.'), bound):
+            with self.assertRaises(AssertionError):
+                locked.bind(raw, arm=False, pool=False)
+        with self.assertRaises(AssertionError):
+            locked.bind(text, arm=True, pool=False)
+        calls = ('core.iter.traits.iterator.Iterator.zip.trait_default\n'
+                 'core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair.next\n') * 2
+        warning = '[Warn ] ' + locked.ZIP
+        locked.translation(warning, calls, False)
+        for msg, raw in ((warning + '\n[Warn ] other', calls), ('partial file', calls),
+                         (warning, calls * 2), (warning, calls + ' CoreOpsDropDrop'), (warning, calls + ' axiom x')):
+            with self.assertRaises(AssertionError):
+                locked.translation(msg, raw, False)
+
+    def test_typed_loads_and_condition_flags(self):
+        arm = ['ldp {a0}, {a1}, [{a}]', 'ldp {b0}, {b1}, [{b}]', 'eor {a0}, {a0}, {b0}',
+               'eor {a1}, {a1}, {b1}', 'orr {a0}, {a0}, {a1}', 'ldp {a1}, {b0}, [{a}, #16]',
+               'ldp {b1}, {t}, [{b}, #16]', 'eor {a1}, {a1}, {b1}', 'eor {b0}, {b0}, {t}',
+               'orr {a1}, {a1}, {b0}', 'orr {a0}, {a0}, {a1}', 'cmp {a0}, #0', 'cset {out}, eq']
+        intel = ['mov {acc}, qword ptr [{a}]', 'xor {acc}, qword ptr [{b}]']
+        for offset in (8, 16, 24):
+            intel.extend(['mov {tmp}, qword ptr [{a} + %d]' % offset, 'xor {tmp}, qword ptr [{b} + %d]' % offset,
+                          'or  {acc}, {tmp}'])
+        intel.extend(['test {acc}, {acc}', 'sete {out}'])
+        for code in (arm, intel):
+            output = core_equality.loads(code, code is arm)
+            self.assertIn('load b 24 (by decide)', '\n'.join(output))
+            bad = 'ldp {a0}, {a0}, [{a}]' if code is arm else 'xor {acc}, qword ptr [{a}]'
+            for broken in (code[:-1], [bad] + code[1:], code[:-1] + ['setne {out}'],
+                           code[:5] + [code[5].replace('16', '17')] + code[6:]):
+                with self.assertRaises(AssertionError):
+                    core_equality.loads(broken, code is arm)
+
     def test_runner_matches_checker_pins(self):
         self.assertEqual(run.RUST_COMMIT, check.RUST)
         self.assertEqual(run.LEAN_COMMIT, check.LEAN)
@@ -58,7 +240,17 @@ class TestB3sumVerify(unittest.TestCase):
         printed = re.findall(r'^#print axioms (\S+)$', text, flags=re.M)
         self.assertEqual(tuple(printed), check.CLAIMS)
         self.assertEqual(len(set(check.CLAIMS)), len(check.CLAIMS))
-        self.assertEqual(len(printed), 130)
+        self.assertEqual(len(printed), 176)
+        self.assertEqual(len(locked.CLAIMS), 46)
+        self.assertEqual(len(locked.DEFINITIONS), 47)
+        self.assertEqual(len(locked.CORE_ROOTS), 5)  # PartialEq selector includes three implementations
+        self.assertEqual(locked.POOL_ROOTS, ('crate::use_pool_for',))
+        self.assertTrue(set(certificate.EXECUTION) <= set(check.DEFINITIONS))
+        self.assertIn('B3sumVerify.Locked.verdict', certificate.PATHS)
+        self.assertIn('B3sumVerify.Locked.stdout', certificate.PATHS)
+        self.assertIn('CoreDigest.eq32', certificate.EXECUTION['B3sumVerify.Locked.checkRun'])
+        self.assertIn('actual_api.hash_serial_on', certificate.EXECUTION['B3sumVerify.Locked.printRun'])
+        self.assertIn('actual_api.tree.wide', certificate.EXECUTION['B3sumVerify.Locked.checkRun'])
         roots = check.START_FROM + check.OUTPUT_ROOTS
         self.assertEqual(len(roots), len(set(roots)))
         self.assertEqual(len(set(roots)), 40)
@@ -76,12 +268,12 @@ class TestB3sumVerify(unittest.TestCase):
             linux = arch + '-unknown-linux-gnu'
             mac = arch + '-apple-darwin'
             self.assertEqual(check.claims_for(mac), check.CLAIMS)
-            self.assertEqual(len(set(check.claims_for(linux))), 138)
+            self.assertEqual(len(set(check.claims_for(linux))), 184)
             self.assertIn('B3sumVerify.Packet.exact_reads', check.claims_for(mac))
             self.assertIn('B3sumVerify.Cache.eof', check.claims_for(linux))
             self.assertNotIn('B3sumVerify.Cache.eof', check.claims_for(mac))
-            self.assertEqual(len(set(check.defs_for(linux))), 95)
-            self.assertEqual(len(set(check.defs_for(mac))), 90)
+            self.assertEqual(len(set(check.defs_for(linux))), 142)
+            self.assertEqual(len(set(check.defs_for(mac))), 137)
             self.assertIn('b3sum_api.file_end.cached_then_plain_loop.body', check.defs_for(linux))
             self.assertIn('b3sum_api.fill_loop.body', check.defs_for(mac))
             self.assertIn('b3sum_api.file_end.finish_positioned_hash', check.defs_for(mac))
@@ -90,17 +282,22 @@ class TestB3sumVerify(unittest.TestCase):
         self.assertIn('Blake3.output', check.DEFINITIONS)
 
     def test_complete_proof_dag(self):
-        files = {p.stem: p for p in VER.glob('*.lean')}
-        self.assertCountEqual(files.keys(), ['Checked', *check.MODULES, *check.LINUX_MODULES])
-        for extra in ((), check.LINUX_MODULES):
-            ordered = ['Checked', *check.MODULES, *extra]
-            reached = {ordered[-1]}
-            for m in reversed(ordered):
-                self.assertIn(m, reached, f'orphan Lean module: {m}')
-                for dep in re.findall(r'^(?:public )?import ([\w.]+)', files[m].read_text(), re.M):
-                    if dep not in ('Aeneas', 'B3sum.Funs', 'Blake3'):
-                        self.assertLess(ordered.index(dep), ordered.index(m))
-                        reached.add(dep)
+        files = {p for p in VER.rglob('*.lean') if p.parent not in (VER / 'spec', VER / 'fixtures')}
+        expected = {VER / 'B3sum' / f'{key}External.lean' for key in ('Types', 'Funs')}
+        generated = {'Api/Types', 'Api/Funs', 'Api/Digest', 'Pool/Types', 'Pool/Funs'}
+        for target in ('aarch64-apple-darwin', 'x86_64-unknown-linux-gnu'):
+            modules, deps = check.plan(target)
+            self.assertEqual(deps, {'B3sum/Funs', 'Api/Funs', 'Pool/Funs'})
+            ready = {'Aeneas', 'Blake3', 'B3sum/Funs'}
+            for name in ('Checked', *locked.API, *locked.POOL, *modules):
+                self.assertNotIn(name, ready)
+                if name not in generated:
+                    path = locked.lean_root(VER, name, target) / (name + '.lean')
+                    expected.add(path)
+                    deps = re.findall(r'^(?:public )?import ([\w.]+)', path.read_text(), re.M)
+                    self.assertTrue({s.replace('.', '/') for s in deps} <= ready, name)
+                ready.add(name)
+        self.assertSetEqual(files, expected)
 
     def test_fault_dependencies_are_fresh_and_complete(self):
         mac, linux = 'aarch64-apple-darwin', 'x86_64-unknown-linux-gnu'
@@ -111,13 +308,17 @@ class TestB3sumVerify(unittest.TestCase):
         self.assertEqual(check.proof_order(linux, 'LinuxEof'), ('Contract', 'Capped', 'LinuxRead', 'LinuxEof'))
         self.assertEqual(check.proof_order(mac, 'Packet'), ('Contract', 'Packet'))
         for target in (mac, linux):
+            self.assertEqual(check.plan(target, 'Compare')[1], {'Api/Funs'})
+            self.assertEqual(check.plan(target, 'Schedule')[1], {'Pool/Funs'})
+            self.assertEqual(check.plan(target, 'Join')[1], {'B3sum/Funs', 'Api/Funs', 'Pool/Funs'})
             for _, _, _, _, mod, _ in controls.cases_for(target):
-                order = check.proof_order(target, mod)
+                order, prelude = check.plan(target, mod)
                 self.assertEqual(order[-1], mod)
-                ready = {'Aeneas', 'Blake3', 'Checked', 'B3sum.Funs'}
+                ready = {'Aeneas', 'Blake3', 'Checked', *prelude}
                 for m in order:
-                    imports = re.findall(r'^(?:public )?import ([\w.]+)', (VER / f'{m}.lean').read_text(), re.M)
-                    self.assertTrue(set(imports) <= ready)
+                    src = locked.lean_root(VER, m, target) / f'{m}.lean'
+                    imports = re.findall(r'^(?:public )?import ([\w.]+)', src.read_text(), re.M)
+                    self.assertTrue({s.replace('.', '/') for s in imports} <= ready)
                     ready.add(m)
 
     def test_ci_and_docs_match_the_suite(self):
@@ -129,7 +330,7 @@ class TestB3sumVerify(unittest.TestCase):
         for file in (ROOT / 'README.md', VER / 'README.md', ROOT / 'QUALITY.md'):
             text = file.read_text()
             self.assertIn(f'{len(check.CLAIMS)} claims', text)
-            self.assertIn(f'{len(controls.CONTROLS)} planted', text)
+            self.assertIn(f'{len(controls.cases_for("aarch64-apple-darwin"))} planted', text)
             self.assertIn(f'{len(check.claims_for(target))} claims', text)
             self.assertIn(f'{len(controls.cases_for(target))} planted', text)
 
@@ -145,7 +346,7 @@ class TestB3sumVerify(unittest.TestCase):
         names = set()
         modules = set()
         profiles = set()
-        self.assertEqual(len(controls.cases_for('aarch64-apple-darwin')), 64)
+        self.assertEqual(len(controls.cases_for('aarch64-apple-darwin')), 79)
         for name, rel, old, new, mod, prof in controls.cases_for('x86_64-unknown-linux-gnu'):
             self.assertNotIn(name, names)
             names.add(name)
@@ -155,13 +356,19 @@ class TestB3sumVerify(unittest.TestCase):
             self.assertNotEqual(old, new)
             modules.add(mod)
             profiles.add(prof)
-            src = (ROOT / rel).read_text()
-            self.assertEqual(src.count(old), 1, f'{name} in {rel}')
+            if rel.startswith('core/'):
+                # The offline unit suite precedes Cargo fetch. The locked
+                # source is authenticated and uniquely matched in extract.
+                self.assertIn(mod, locked.PROOFS)
+                self.assertRegex(rel, r'^core/src/[a-z_]+\.rs$')
+            else:
+                self.assertEqual((ROOT / rel).read_text().count(old), 1, f'{name} in {rel}')
         self.assertEqual(modules, {'Dispatch', 'Output', 'Check', 'Order', 'Outboard', 'Verdict', 'Emission',
                                    'Packet', 'Capped', 'Promote', 'LinuxRead', 'LinuxEof',
-                                   'Hex', 'Writes', 'Stdout', 'Layout', 'Printer'})
+                                   'Hex', 'Writes', 'Stdout', 'Layout', 'Printer', 'Schedule', 'Join',
+                                   'Compare', 'Parent', 'Walk/Hash', 'Platform', 'Key', 'Modes'})
         self.assertEqual(profiles, {'dev', 'release'})
-        self.assertEqual(len(names), 68)
+        self.assertEqual(len(names), 83)
 
     def test_profile_drift_preserves_operands(self):
         dev = ('let i ← n + 1#usize\n' * 30 + 'let len1 ← len - i2\n'
@@ -444,6 +651,20 @@ class TestB3sumVerify(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, 'duplicate'):
             check.check_axioms(reports * 2, ('ok',))
 
+    def test_linked_path_rejects_spec_fallbacks_even_after_finding_target(self):
+        root = 'B3sumVerify.Locked.fixture'
+        names = {0: '', 1: root, 2: 'implementation', 3: 'Blake3.hash'}
+        declaration = {root: 'def', 'implementation': 'def'}
+        graph = names, declaration, {root: (0, -1)}, [-5, -4, -1]
+        edges = {root: ('implementation',)}
+        self.assertEqual(certificate.require_paths(*graph, edges), 1)
+        with self.assertRaises(AssertionError):
+            certificate.require_paths(*graph, edges, execution=True)
+        for bad in ('B3sumVerify.Blake3Contract', 'B3sumVerify.HostContract'):
+            names[3] = bad
+            with self.assertRaises(AssertionError):
+                certificate.require_paths(*graph, edges)
+
     def test_reader_writeback_shapes(self):
         raw = ('read := Mut0R.Insts.AllocIoReadRead.read readReadInst\n'
                'let (r, hasher2, file1) ← update_from_counted (Mut0R.Insts.AllocIoReadRead\n'
@@ -472,7 +693,8 @@ class TestB3sumVerify(unittest.TestCase):
         for rc in (0, -9, 2, 124, 137):
             self.assertIsNone(evidence(err, rc))
         self.assertIsNone(evidence(err, module='B3sum/Funs'))
-        for invalid in (lint, 'Other' + err, 'error: unsolved goals', 'Unknown identifier'):
+        for invalid in (lint, 'Other' + err, 'error: unsolved goals', 'Unknown identifier',
+                        'Verdict.lean:8:5: error: `simp` made no progress'):
             self.assertIsNone(evidence(invalid))
         for bad in ('deterministic timeout', 'maximum recursion depth', 'maximum number of heartbeats',
                     'stack overflow', 'out of memory', 'unknown identifier', 'failed to synthesize',
@@ -518,6 +740,27 @@ class TestB3sumVerify(unittest.TestCase):
                 if name in controls.STRICT_CONTEXT:
                     with self.assertRaises(AssertionError):
                         controls.require_strict_goal(name, valid.replace(context, '', 1))
+
+    def test_serial_controls_require_disputed_operands_in_one_goal(self):
+        for target in ('aarch64-apple-darwin', 'x86_64-unknown-linux-gnu'):
+            cases = controls.serial_cases(target)
+            goals = controls.serial_goals(target)
+            self.assertEqual(set(goals), {c[0] for c in cases})
+            self.assertEqual(len(cases), 15)
+            for name, (left, right) in goals.items():
+                with self.subTest(target=target, name=name):
+                    line = 'Proof.lean:5:7: error: unsolved goals\n'
+                    ctx = 'hyp : ' + controls.SERIAL_CONTEXT.get(name, '') + '\n'
+                    goal = f'⊢ {left} = {right}\n'
+                    controls.require_serial_goal(name, target, line + ctx + goal)
+                    for bad in (ctx + goal, line + ctx + f'⊢ {left}\ncase other\n⊢ {right}',
+                                line + ctx + f'⊢ {left}\n{line}⊢ {right}',
+                                line + ctx + goal + line + '⊢ True', line + f'hyp : {left}\n⊢ {right}'):
+                        with self.assertRaises(AssertionError):
+                            controls.require_serial_goal(name, target, bad)
+                    if name in controls.SERIAL_CONTEXT:
+                        with self.assertRaises(AssertionError):
+                            controls.require_serial_goal(name, target, line + goal)
 
     def test_dynamic_error_is_exactly_the_opaque_box_witness(self):
         def named(*parts):
@@ -630,7 +873,7 @@ class TestB3sumVerify(unittest.TestCase):
                 obj.mkdir(parents=True)
                 (obj / (case[4] + '.log')).write_bytes(b'rejected')
                 return {'name': case[0], 'profile': case[5], 'rejected_in': case[4]}
-            with patch.object(controls, 'CONTROLS', cases), patch.object(controls, 'run_control', trial):
+            with patch.object(controls, 'cases_for', return_value=cases), patch.object(controls, 'run_control', trial):
                 with self.assertRaisesRegex(AssertionError, 'second failed'):
                     controls.run_cases(root, 'fixture', {}, root, root, root, jobs=1, discard=True)
             self.assertEqual(called, [cases[0][0], cases[1][0]])

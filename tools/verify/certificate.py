@@ -35,7 +35,32 @@ DELIVERY = PRINT + STDOUT + C2SP + ('B3sumVerify.Delivery.collect', 'B3sumVerify
     'B3sumVerify.Delivery.close_put', 'B3sumVerify.Stdout.exact_stdout',
     'b3sum_api.output.OutBuf.write_bytes', 'b3sum_api.output.OutBuf.flush',
     'b3sum_api.output.OutBuf.check_poison', 'b3sum_api.output.OutBuf.finish_line')
+SERIAL = ('B3sumVerify.Locked.run', 'b3sum_api.hash_slice_32', 'B3sumVerify.Locked.link',
+          'pool_api.use_pool_for', 'B3sumVerify.Locked.variant', 'B3sumVerify.Locked.serial',
+          'actual_api.convenience.hash_with', 'actual_api.Mode.key', 'actual_api.domain.Domain.from_mode',
+          'actual_api.throughput.context_key', 'actual_api.platform.words_from_le_bytes_32_loop.body',
+          'actual_api.hash_serial', 'actual_api.hash_serial_cold', 'actual_api.hash_serial_from',
+          'actual_api.hash_serial_on', 'actual_api.tree.hash', 'actual_api.tree.wide',
+          'actual_api.tree.children_loop.body', 'actual_api.tree.root_children',
+          'actual_api.tree.PlatformKernels.Insts.Blake3_servil_coreTreeKernels.parent_root',
+          'actual_api.hasher.le_bytes_loop.body')
+CHECKED = ('b3sum_api.check.emit_checked_result', 'B3sumRuntime.b3_hash_eq',
+           'actual_api.Hash.Insts.CoreCmpPartialEqHash.eq', 'actual_api.ct.eq_32', 'CoreDigest.eq32', 'CoreDigest.load')
+SERIAL_PROOF = SERIAL + C2SP + ('B3sumVerify.Locked.digest', 'Serial.hash_with', 'Serial.context',
+    'Serial.on_platform', 'OneBlock.KeyLoad.load', 'OneBlock.Encode.output', 'Serial.parent', 'Walk.hash')
 PATHS = {
+    'CoreDigest.slice': ('actual_api.ct.eq_slice_32', 'CoreDigest.exact_block', 'CoreDigest.eq32'),
+    'CoreDigest.equal': ('actual_api.Hash.Insts.CoreCmpPartialEqHash.eq', 'CoreDigest.exact_block',
+                         'CoreDigest.quarters', 'CoreDigest.load', 'CoreDigest.le'),
+    'Serial.consistent': ('Serial.reference', 'Walk.realized'),
+    'B3sumVerify.Locked.no_pool': SERIAL_PROOF + ('Schedule.decision', 'Schedule.threshold'),
+    'B3sumVerify.Locked.returned': CHECKED + ('CoreDigest.equal', 'B3sumVerify.report_true_iff'),
+    'B3sumVerify.Locked.quiet': SERIAL_PROOF + CHECKED + ('CoreDigest.equal', 'B3sumVerify.quiet_accept_exact'),
+    'B3sumVerify.Locked.verdict': SERIAL_PROOF + CHECKED + ('CoreDigest.equal', 'B3sumVerify.report_true_iff'),
+    'B3sumVerify.Locked.stdout': DELIVERY + SERIAL + ('B3sumVerify.Locked.digest', 'Serial.hash_with',
+        'actual_api.Hash.as_bytes', 'B3sumVerify.Layout.print', 'B3sumVerify.Delivery.of_route'),
+    'B3sumVerify.Locked.file_verdict': SERIAL_PROOF + CHECKED + ('B3sumVerify.Locked.verdict',
+        'Schedule.decision', 'B3sumVerify.Input.report', 'b3sum_api.file_end.finish_positioned_hash'),
     'B3sumVerify.Hex.encoded': HEX + ('B3sumVerify.Hex.step', 'B3sumVerify.Hex.split_byte'),
     'B3sumVerify.write_hash_text_c2sp': HEX + ('B3sumVerify.hex_request', 'B3sumVerify.Hex.encoded'),
     'B3sumVerify.Writes.exact_writes': WRITER,
@@ -60,6 +85,10 @@ PATHS = {
 # Also check the actual operation, not just the theorems. Do not follow
 # theorem bodies in this traversal: proofs can mention comparison models.
 EXECUTION = {
+    'b3sum_api.hash_slice_32': ('B3sumRuntime.use_pool_for', 'B3sumRuntime.b3_hash_with'),
+    'B3sumVerify.Locked.checkRun': SERIAL + CHECKED,
+    'B3sumVerify.Locked.printRun': SERIAL + ('actual_api.Hash.as_bytes', 'B3sumRuntime.b3_hash_as_bytes',
+        'B3sumVerify.Delivery.emit', 'b3sum_api.output.print_hash_output', 'b3sum_api.libc.unix.write'),
     'B3sumVerify.Delivery.emit': (
         'b3sum_api.output.print_hash_output', 'b3sum_api.output.write_formatted_line',
         'b3sum_api.output.print_hash_output.closure.Insts.CoreOpsFunctionFnOnceTupleMut5OutBufResultTupleError.call_once',
@@ -83,9 +112,13 @@ def require_paths(names, declarations, bodies, edges, policy, *, execution=False
         assert targets and len(missing) == len(targets) and root not in missing, root
         if execution:
             assert declarations[root] == 'def'
+        # Check the entire closure of the linked operations. The proof
+        # must not import the old whole-library or host contract. The
+        # operation must not call the specification or witness machines.
+        linked = root.startswith('B3sumVerify.Locked.')
         stack = list(bodies[root])
         seen = {-1}
-        while stack and missing:
+        while stack and (missing or linked):
             i = stack.pop()
             if i in seen:
                 continue
@@ -94,6 +127,12 @@ def require_paths(names, declarations, bodies, edges, policy, *, execution=False
                 name = names[-2-i]
                 if execution and declarations.get(name) == 'thm':
                     continue
+                if linked:
+                    assert name not in ('B3sumVerify.Blake3Contract', 'B3sumVerify.HostContract'), (root, name)
+                    if execution:
+                        assert not name.startswith('Blake3.') and name not in (
+                            'Serial.reference', 'Walk.exampleOps', 'B3sumVerify.exampleRuntime',
+                            'B3sumVerify.c2spDigest', 'B3sumVerify.Layout.record'), (root, name)
                 missing.discard(name)
                 stack.extend(bodies.get(name, ()))
             else:

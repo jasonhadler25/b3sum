@@ -48,7 +48,36 @@ CHECKED = ('b3sum_api.check.emit_checked_result', 'B3sumRuntime.b3_hash_eq',
            'actual_api.Hash.Insts.CoreCmpPartialEqHash.eq', 'actual_api.ct.eq_32', 'CoreDigest.eq32', 'CoreDigest.load')
 SERIAL_PROOF = SERIAL + C2SP + ('B3sumVerify.Locked.digest', 'Serial.hash_with', 'Serial.context',
     'Serial.on_platform', 'OneBlock.KeyLoad.load', 'OneBlock.Encode.output', 'Serial.parent', 'Walk.hash')
+LINE = 'manifest_api.check.read_check_line_bounded'
+CAP = 'manifest_api.check.MAX_CHECK_LINE_BYTES'
+LINE_CALLS = (LINE + '_loop', LINE + '_loop.body',
+    LINE + '.closure.Insts.CoreOpsFunctionFnMutTupleShared1U8Bool.call_mut',
+    LINE + '.closure_1.Insts.CoreOpsFunctionFnOnceTupleUsizeUsize.call_once',
+    'manifest_api.alloc.io.buf_read.BufRead.fill_buf', 'manifest_api.alloc.io.buf_read.BufRead.consume',
+    'manifest_api.core.io.error.Error.kind', 'manifest_api.Services.kind',
+    'manifest_api.core.io.error.ErrorKind.Insts.CoreCmpPartialEqErrorKind.eq',
+    'manifest_api.core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.position',
+    'manifest_api.locate', 'manifest_api.core.option.Option.map_or', 'manifest_api.alloc.vec.Vec.clear',
+    'Aeneas.Std.alloc.vec.Vec.extend_from_slice', 'Aeneas.Std.core.slice.index.Slice.index',
+    'manifest_api.core.str.converts.from_utf8', 'manifest_api.encoded', 'ByteArray.validateUTF8',
+    'manifest_api.core.fmt.Arguments.from_str', 'manifest_api.alloc.fmt.format')
+LINE_PROOF = (LINE, *LINE_CALLS, 'B3sumVerify.Line.History', 'B3sumVerify.Line.Cut',
+    'B3sumVerify.Line.scanned', 'B3sumVerify.Line.request', 'B3sumVerify.Line.history',
+    'B3sumVerify.Line.replay', 'B3sumVerify.Line.keep', 'B3sumVerify.Line.bounded',
+    'B3sumVerify.Line.decoded', 'B3sumVerify.Line.of_history')
 PATHS = {
+    'LineFlow.checked': ('LineFlow.original', 'LineFlow.factored', 'LineFlow.Program.round',
+                         'LineFlow.Code.expand', 'LineFlow.Tree.valid'),
+    'B3sumVerify.Line.exact': LINE_PROOF,
+    'B3sumVerify.Line.at_limit': LINE_PROOF + (CAP, 'B3sumVerify.Line.standard', 'B3sumVerify.Line.limit',
+        'B3sumVerify.Line.exact', 'B3sumVerify.Line.History.account', 'B3sumVerify.Line.storage',
+        'B3sumVerify.Line.frame', 'B3sumVerify.Line.suffix', 'B3sumVerify.Line.record', 'B3sumVerify.Line.text'),
+    'B3sumVerify.Line.resumes': (LINE, 'B3sumVerify.Line.returns', 'B3sumVerify.Line.replay',
+                                'B3sumVerify.Line.tooLong', 'B3sumVerify.Line.History.account'),
+    'B3sumVerify.Line.arbitrary_chunks': (LINE, 'B3sumVerify.Line.returns', 'B3sumVerify.Line.available',
+                                         'B3sumVerify.Line.chunks', 'B3sumVerify.Line.frame'),
+    'B3sumVerify.Line.fatal': (LINE, 'B3sumVerify.Line.exact', 'B3sumVerify.Line.History.account',
+                              'B3sumVerify.Line.storage', 'manifest_api.Services.kind'),
     'CoreDigest.slice': ('actual_api.ct.eq_slice_32', 'CoreDigest.exact_block', 'CoreDigest.eq32'),
     'CoreDigest.equal': ('actual_api.Hash.Insts.CoreCmpPartialEqHash.eq', 'CoreDigest.exact_block',
                          'CoreDigest.quarters', 'CoreDigest.load', 'CoreDigest.le'),
@@ -85,6 +114,8 @@ PATHS = {
 # Also check the actual operation, not just the theorems. Do not follow
 # theorem bodies in this traversal: proofs can mention comparison models.
 EXECUTION = {
+    LINE: LINE_CALLS,
+    'B3sumVerify.Line.standard': (CAP, LINE, *LINE_CALLS),
     'b3sum_api.hash_slice_32': ('B3sumRuntime.use_pool_for', 'B3sumRuntime.b3_hash_with'),
     'B3sumVerify.Locked.checkRun': SERIAL + CHECKED,
     'B3sumVerify.Locked.printRun': SERIAL + ('actual_api.Hash.as_bytes', 'B3sumRuntime.b3_hash_as_bytes',
@@ -116,9 +147,10 @@ def require_paths(names, declarations, bodies, edges, policy, *, execution=False
         # must not import the old whole-library or host contract. The
         # operation must not call the specification or witness machines.
         linked = root.startswith('B3sumVerify.Locked.')
+        reader = execution and root in (LINE, 'B3sumVerify.Line.standard')
         stack = list(bodies[root])
         seen = {-1}
-        while stack and (missing or linked):
+        while stack and (missing or linked or reader):
             i = stack.pop()
             if i in seen:
                 continue
@@ -127,6 +159,9 @@ def require_paths(names, declarations, bodies, edges, policy, *, execution=False
                 name = names[-2-i]
                 if execution and declarations.get(name) == 'thm':
                     continue
+                if reader:
+                    assert not name.startswith(('LineFlow.', 'B3sumVerify.Line.')) or name in (
+                        'B3sumVerify.Line.Reader', 'B3sumVerify.Line.Buffer'), (root, name)
                 if linked:
                     assert name not in ('B3sumVerify.Blake3Contract', 'B3sumVerify.HostContract'), (root, name)
                     if execution:

@@ -10,6 +10,61 @@ The Rust pin is `nightly-2026-11-25` (`739adecd444342128b4ef32cbbd8352856cb1651`
 The specification is the copy from [BLAKE3 at 6ac8736d](https://github.com/servil-software-factory/BLAKE3/blob/6ac8736db36153a994c2316abac5e88ff2ca451a/c2sp/BLAKE3/Blake3.lean),
 BLAKE3 `0d17626c61d735db104858545e5dfc9607704e72b0a6b824e1215254c75db183`.
 
+## What can one checkfile read return?
+
+[Rule 5](../../what_does_check_do.md#formal-rules) limits one record to
+**1,048,576 bytes including the first LF, if any**. Consider the logical
+unread bytes. Take through that LF, or take all the bytes if no LF remains.
+At the `read_check_line_bounded` boundary, under the buffered-reader laws
+below, the [default-limit composition](Manifest/Progress.lean) gives:
+
+| First frame | Normal response at the reader boundary |
+| --- | --- |
+| No bytes left | `Ok(None)` |
+| Over the limit | Record error, even if only its discarded tail was invalid |
+| Nonempty, in range, invalid UTF-8 | Record error |
+| Nonempty, in range, valid UTF-8 | Exactly these bytes as text, including any CR and LF |
+
+A bare LF is a one-byte frame, **not** EOF. A final unterminated line can
+also be text. An oversized line is drained through LF or EOF, not handed
+on as a shorter line. The next read starts at the **first unconsumed
+byte**, even after a record error. A non-retryable read error during the
+drain takes precedence: it is an outer I/O error. A valid frame is not
+necessarily a valid checksum entry. Parsing, trimming, path selection,
+batching, checkfile authenticity and the process exit code are separate.
+
+- [Scan](Manifest/Scan.lean) checks the constant and both actual Rust
+  callbacks. [Step](Manifest/Step.lean) checks each consume, subtraction,
+  slice bound and append, including at equality. Only `Interrupted`
+  retries, with the new reader state but no new bytes.
+- [Line.exact](Manifest/Record.lean) is an **iff**, over *any* buffered
+  reader, initial vector and `usize` limit (including zero). A return,
+  including either kind of error, requires a finite [history](Manifest/Trace.lean)
+  of actual fill and consume calls, and every such history suffices.
+  The old vector contents are cleared. [Line.storage](Manifest/Replay.lean)
+  describes what remains: the longest initial sequence of **whole consumed
+  portions** fitting the budget. A discarded portion need not fit even in
+  an empty buffer, so do not assume the vector is full after an error.
+  The limit is on retained bytes, not allocated capacity or reader buffers.
+- [Line.record and Line.fatal](Manifest/Stream.lean) relate that history to
+  a finite stream. `Faithful` means an empty offer signals actual EOF,
+  errors consume no bytes, and consuming any legal prefix advances by
+  exactly that prefix. This is about logical data, not a descriptor's
+  physical position. [Line.returns and Line.resumes](Manifest/Progress.lean)
+  also give termination and a second read with the same buffer under a
+  sufficient progress law (successful fills and consumes). `arbitrary_chunks`
+  constructs such a reader for every finite byte list and positive chunk
+  width. Infinite interruptions need not terminate.
+- `Line.standard` explicitly passes the extracted `MAX_CHECK_LINE_BYTES`
+  to the extracted reader, not a translation of `collect_check_batch`.
+  `Line.at_limit` checks that composition. The [stdlib models](Manifest/FunsExternal.lean)
+  traverse with the supplied predicate, invoke the supplied `map_or`
+  callback, model static formatting literally and model `from_utf8` with
+  Lean's byte validator, returning the original bytes on success. The
+  result is stated with `ByteArray.IsValidUTF8` (Unicode scalar encoding).
+  This assumes the corresponding Rust library behavior, not a proof of
+  its implementation. The [extraction check](#reader-control-flow) matters too.
+
 ## Which input does the serial hash actually check?
 
 On a returned `true` from the serial `hash_slice_32` → `emit_checked_result`
@@ -185,16 +240,18 @@ python3 tools/verify/run.py --controls --compact --out-dir ../b3sum-check &&
   ../b3sum-check/b3sum --no-names README.md
 ```
 
-After all requested checks pass on the host target, the runner rechecks
-that executable's SHA-256 and moves it into place without rebuilding.
+The same host executable must pass the output, digest **and framing**
+checks below. After all requested checks pass on the host target, the
+runner rechecks that executable's SHA-256 and moves it into place without
+rebuilding.
 `check/summary.json` records `profiles.release.cli_sha256` beside the
 source and proof digests. Cross-target runs leave out this executable.
 The proofs cover selected source paths under the contracts below. The
 comparisons test that particular build; they do not verify the compiler,
 the executable or every CLI path.
 
-The default is the host target: **176 claims and 79 planted Rust faults**
-for macOS, **184 claims and 83 planted Rust faults** for Linux (CI includes
+The default is the host target: **202 claims and 91 planted Rust faults**
+for macOS, **210 claims and 95 planted Rust faults** for Linux (CI includes
 all Linux claims). For cross-checks with a provisioned Rust std target, use
 `--target x86_64-unknown-linux-gnu`, for example. On cross-target builds
 Charon passes `-Zno-link` to rustc for this binary crate: we check the
@@ -216,6 +273,14 @@ bit flipped in any two of four 64-bit words. Python checks all 263 inputs
 and decisions independently. The host `--check` CLI must report the right
 lines, warning and exit status, with and without `--quiet`. These are not
 foreign CPU tests on a cross build.
+
+Thirteen additional `--check` cases per profile exercise the actual host
+CLI against independently specified output, diagnostics and status. They
+include an empty file, CRLF, bare LF, an unterminated final line, a UTF-8
+name straddling byte offset 65,536, a truncated sequence and lines at
+1 MiB − 1, 1 MiB and 1 MiB + 1. In-range runs of `x` must reach the
+format parser rather than the oversize error. Check a named success after
+an oversized or invalid frame. `records.json` includes the input hashes.
 
 Use `--out-dir NEW_PATH` outside the checkout to retain `check/summary.json`,
 the two `check/{dev,release}/proof.ndjson` exports, logs and
@@ -348,6 +413,44 @@ reply. On release the mixed-width `u8 >> 4i32` needs an explicit low-32-bit
 count cast; `Hex.split_byte` checks the result of both actual operators.
 These checks narrow the trusted adaptations. They do not prove Charon,
 Aeneas, the JSON reader, Rust borrow semantics or the adapters correct.
+
+### Reader control flow
+
+The pinned Aeneas cannot join the reader and vector loans at the nested
+capacity check and cannot carry the escaping string borrow through the
+loop join. Use a separate slice, the same Cargo source files and a checked
+change of **structured LLBC**, not a rewritten Rust reader. Keep both
+`Manifest/manifest.llbc` and `Manifest/adapted/manifest.llbc` per profile.
+[manifest_lower.py](manifest_lower.py) factors the identical finish on
+EOF and LF out of the loop. On these two exits only, construct an internal
+`Ok(None)` tag with a fresh temporary (no reference, call or drop). The
+fatal path keeps the original `Err(e)`. Distribute the tail containing
+`consume`, the LF test and the backedge into the capacity branches. This
+ends the reader loan before the join and keeps the Boolean fields typed.
+
+Read back both files, reverse the edits and check recovery. Compare the
+shared finish modulo statement and block labels only. Intern complete
+instructions including arguments and unwind blocks, and selectors with
+ordered branch headers, by their serialized values, **not** digest equality.
+From the two separate plans, `Manifest/FlowCheck.lean` proves
+`LineFlow.checked` using [Flow](Manifest/Flow.lean): the **entire decision
+tree** of one iteration to return or the next iteration agrees. A real
+result write must replace the marker before any return. The prefix before
+the loop is unchanged. The tree check does not model individual operations,
+borrow checking, compiler correctness or memory safety.
+
+[manifest.py](manifest.py) checks the complete local inventory, external
+templates, two release differences (position addition and remaining-space
+subtraction) and reversible Lean bindings. Supply the service giving an
+error's kind. Do not generate a second pair of colliding unused numeric
+`discriminant` instances for `Error` and `ErrorKind`: keep both enums and
+all constructors, and refuse any discriminant operation in this slice.
+The execution audit follows both the raw reader and `Line.standard` through
+their actual callbacks and library models and forbids calling the framing
+specification or witness reader. Twelve Rust faults exercise the cap, LF,
+retry, byte counts, consumption and error returns. Each must first pass the
+control-flow check for its **own** translation and then reach a disputed
+proof goal, not merely fail to translate.
 
 ## Explicit boundary & TCB
 

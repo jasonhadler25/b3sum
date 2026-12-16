@@ -35,28 +35,10 @@ theorem usize_lt_2_64 (x : Usize) : x.val < 2 ^ 64 := by
   · rw [h32] at h; omega
   · rw [h64] at h; omega
 
-theorem wrapAdd {ty : UScalarTy} (a b c : UScalar ty) (h : c.val = a.val + b.val) :
-    UScalar.wrapping_add a b = c := by
-  apply UScalar.eq_of_val_eq
-  rw [UScalar.wrapping_add_val_eq, ← h, UScalar.size, Nat.mod_eq_of_lt c.hBounds]
-
 theorem wrapMulAny {ty : UScalarTy} (a b c : UScalar ty) (h : c.val = a.val * b.val) :
     UScalar.wrapping_mul a b = c := by
   apply UScalar.eq_of_val_eq
   rw [UScalar.wrapping_mul_val_eq, ← h, UScalar.size, Nat.mod_eq_of_lt c.hBounds]
-
-theorem add_usize_both (a b : Usize) (h : a.val + b.val ≤ Usize.max) :
-    ∃ c : Usize, (a + b = ok c ∧ Std.Usize.wrapping_add a b = c) ∧ c.val = a.val + b.val := by
-  have h' : a.val + b.val ≤ UScalar.max .Usize := by
-    rw [UScalar.max, UScalarTy.Usize_numBits_eq]
-    rw [Usize.max, Usize.numBits] at h; exact h
-  obtain ⟨c, hc_ok, hc_v⟩ := Checked.succeeds (UScalar.add_spec (x := a) (y := b) h')
-  exact ⟨c, ⟨hc_ok, wrapAdd a b c hc_v⟩, hc_v⟩
-
-theorem sub_usize_both (a b : Usize) (h : b.val ≤ a.val) :
-    ∃ c : Usize, (a - b = ok c ∧ Std.Usize.wrapping_sub a b = c) ∧ c.val = a.val - b.val := by
-  obtain ⟨c, hc_ok, hc_v, _⟩ := Checked.succeeds (UScalar.sub_spec (x := a) (y := b) h)
-  exact ⟨c, ⟨hc_ok, Checked.wrapSub a b c h hc_v⟩, hc_v⟩
 
 theorem mul_usize_both (a b : Usize) (h : a.val * b.val ≤ Usize.max) :
     ∃ c : Usize, (a * b = ok c ∧ Std.Usize.wrapping_mul a b = c) ∧ c.val = a.val * b.val := by

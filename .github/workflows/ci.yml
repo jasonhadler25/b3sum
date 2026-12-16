@@ -178,7 +178,7 @@ jobs:
           done
 
   verify_lean:
-    name: Lean 4 verification (184 Linux claims, locked core + dev + release + dual replay + 83 fault controls)
+    name: Lean 4 verification (210 Linux claims, lines + locked core + dev + release + dual replay + 95 fault controls)
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     steps:

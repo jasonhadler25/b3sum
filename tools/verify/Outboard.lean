@@ -269,28 +269,15 @@ structure LayerPyramid (th : CoreTree) (baseLevel whole0 : Nat) (len : U64)
     (layers[r]'(by omega)).last.value.val.map byte =
       merkleCv (thKey th) (thFlags th) (leaves.drop ((layers[r]'(by omega)).whole.val * 2 ^ r))
 
-private theorem list_clone_u8 (xs : List U8) :
-    List.clone core.clone.CloneU8.clone xs = ok ⟨xs, rfl⟩ := by
-  induction xs with
-  | nil => rfl
-  | cons x t ih =>
-    unfold List.clone List.mapM_with_length
-    rw [show List.mapM_with_length core.clone.CloneU8.clone t = ok ⟨t, rfl⟩ from ih]
-    simp [-bind_pure_comp, liftFun1, core.clone.impls.CloneU8.clone]; rfl
-
 private theorem vec_extend_u8 (v : alloc.vec.Vec U8) (a : A U8 32#usize)
     (hroom : v.val.length + 32 ≤ Usize.max) :
     ∃ v' : alloc.vec.Vec U8,
       alloc.vec.Vec.extend_from_slice core.clone.CloneU8 v (Std.Array.to_slice a) = ok v' ∧
       v'.val = v.val ++ a.val := by
-  have hlen : v.length + (Std.Array.to_slice a).length ≤ Usize.max := by
-    simpa [alloc.vec.Vec.length, Slice.length, Std.Array.to_slice, a.property] using hroom
-  refine ⟨alloc.vec.Vec.from (v.val ++ a.val) (by
-    simp only [List.length_append, a.property]; exact hroom), ?_, alloc.vec.Vec.from_val _ _⟩
-  unfold alloc.vec.Vec.extend_from_slice
-  rw [dite_eq_left hlen, list_clone_u8 (Std.Array.to_slice a).val]
-  have hval : (Std.Array.to_slice a).val = a.val := Slice.from_val _ _
-  simp [hval]
+  have eq : (Std.Array.to_slice a).val = a.val := Slice.from_val _ _
+  obtain ⟨u,run,stored⟩ := vec_extend_from_slice_u8 v (Std.Array.to_slice a)
+    (by rw [eq,a.property,UScalar.max_USize_eq]; exact hroom)
+  exact ⟨u,run,by rw [stored,eq]⟩
 
 /-- **Theorem (`B3sumVerify.outboard_node_base`):** At `layer = 0`, `outboard::node`
     emits zero bytes and returns `out` unchanged. -/

@@ -7,6 +7,7 @@ import ReadBack
 import FileResult
 import FileOutput
 import Positioned
+import Manifest.Progress
 
 #print axioms B3sumVerify.runtime_consistent
 #print axioms B3sumVerify.args_output_format_exact
@@ -184,3 +185,29 @@ import Positioned
 #print axioms B3sumVerify.Locked.stdout
 #print axioms B3sumVerify.Locked.positioned
 #print axioms B3sumVerify.Locked.file_verdict
+#print axioms LineFlow.checked
+#print axioms B3sumVerify.Line.limit
+#print axioms B3sumVerify.Line.Cut.exists
+#print axioms B3sumVerify.Line.Cut.bounds
+#print axioms B3sumVerify.Line.delimiter
+#print axioms B3sumVerify.Line.successor
+#print axioms B3sumVerify.Line.scanned
+#print axioms B3sumVerify.Line.empty
+#print axioms B3sumVerify.Line.error
+#print axioms B3sumVerify.Line.request
+#print axioms B3sumVerify.Line.history
+#print axioms B3sumVerify.Line.storage
+#print axioms B3sumVerify.Line.whole
+#print axioms B3sumVerify.Line.replay
+#print axioms B3sumVerify.Line.accepted
+#print axioms B3sumVerify.Line.of_history
+#print axioms B3sumVerify.Line.exact
+#print axioms B3sumVerify.Line.History.account
+#print axioms B3sumVerify.Line.record
+#print axioms B3sumVerify.Line.text
+#print axioms B3sumVerify.Line.fatal
+#print axioms B3sumVerify.Line.returns
+#print axioms B3sumVerify.Line.resumes
+#print axioms B3sumVerify.Line.available
+#print axioms B3sumVerify.Line.arbitrary_chunks
+#print axioms B3sumVerify.Line.at_limit

@@ -80,6 +80,50 @@ def checkfile(binary: Path, text: str, work: Path, env: dict) -> int:
     return len(inputs)
 
 
+def record_cases():
+    """Independent CLI checks of what_does_check_do.md rule 5. An in-range
+    run of x's should reach the *parser*, not the oversize error. Always
+    observe the following named success where there is a second record.
+    """
+    header = EMPTY.hex().encode() + b'  '
+    first, second = header + b'a', header + b'b'
+    a, b = b'a: OK\n', b'b: OK\n'
+    warning = b'\nb3sum: WARNING: 1 computed checksum did NOT match\n'
+    syntax = b'b3sum: Invalid check line format' + warning
+    large = b'b3sum: Check line exceeds maximum length' + warning
+    invalid = b'b3sum: Invalid UTF-8 in check line' + warning
+    yield 'empty', b'', b'', b'b3sum: sums: no checksum entries\n'
+    yield 'final', first, a, b''
+    yield 'pair', first + b'\r\n' + second + b'\n', a + b, b''
+    yield 'bare-lf', b'\n' + second, b, b'b3sum: Empty line' + warning
+    yield 'invalid', first + b'\n\xff\n' + second, a + b, invalid
+    yield 'incomplete', first + b'\n\xe2\x82', a, invalid
+    # First byte of the file name at offset 65535, continuation bytes
+    # beyond it. No assumption about the OS actually splitting a read.
+    pad = b'x' * (65534 - len(header)) + b'\n'
+    yield 'utf8-64k', pad + header + '€\n'.encode(), '€: OK\n'.encode(), syntax
+    for label, length, diagnostic in [('below', 1048575, syntax), ('exact', 1048576, syntax), ('over', 1048577, large)]:
+        yield label, b'x' * (length - 1) + b'\n' + second, b, diagnostic
+    yield 'eof-exact', b'x' * 1048576, b'', syntax
+    yield 'eof-over', b'x' * 1048577, b'', large
+    yield 'invalid-over', b'\xff' + b'x' * 1048575 + b'\n' + second, b, large
+
+
+def records(binary: Path, work: Path, env: dict) -> list:
+    results = []
+    with tempfile.TemporaryDirectory(dir=work) as tmp:
+        for name in ('a', 'b', '€'):
+            (Path(tmp) / name).write_bytes(b'')
+        for label, data, out, err in record_cases():
+            (Path(tmp) / 'sums').write_bytes(data)
+            p = subprocess.run([binary, '--num-threads', '1', '--check', 'sums'], cwd=tmp,
+                               env=dict(env, HOME=tmp), stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+            assert (p.returncode, p.stdout, p.stderr) == (int(bool(err)), out, err), (
+                label, p.returncode, p.stdout[:200], p.stderr[:200])
+            results.append([label, len(data), sha256(data).hexdigest(), p.returncode, out.decode(), err.decode()])
+    return results
+
+
 def verify(run, host: str, target: str, prof: str, root: Path, w: Path, leanbin: Path, env: dict) -> dict:
     script = root / 'tools/verify/fixtures/Compare.lean'
     rows = run([leanbin / 'lean', '-DwarningAsError=true', '--run', script], cwd=w,
@@ -97,8 +141,13 @@ def verify(run, host: str, target: str, prof: str, root: Path, w: Path, leanbin:
         digest = file_sha256(binary)
         count = compare(binary, rows, w, env)
         matches = checkfile(binary, equality, w, env)
+        framed = records(binary, w, env)
+        assert len(framed) == len({row[0] for row in framed}) == 13, 'incomplete framing checks'
+        transcript = json.dumps(framed, indent=2).encode() + b'\n'
+        (w / 'records.json').write_bytes(transcript)
         if prof == 'release' and host == target:
             binary.rename(w / 'tested-cli')
     return {'cli_sha256': digest,
             'examples': {'host': host, 'rows': count, 'sha256': sha256(rows.encode()).hexdigest(),
-                         'check_rows': matches, 'check_sha256': sha256(equality.encode()).hexdigest()}}
+                         'check_rows': matches, 'check_sha256': sha256(equality.encode()).hexdigest(),
+                         'record_rows': len(framed), 'record_sha256': sha256(transcript).hexdigest()}}

@@ -21,6 +21,8 @@ import controls
 import core_equality
 import examples
 import locked
+import manifest
+import manifest_lower as ml
 import output_lower as lower
 import run
 
@@ -67,6 +69,61 @@ class TestB3sumVerify(unittest.TestCase):
                     [lines[0].replace('true', '1')] + lines[1:], lines[:1] * 263):
             with self.assertRaises((AssertionError, ValueError)):
                 examples.candidates('\n'.join(bad))
+
+    def test_record_examples_check_limits_following_file_and_status(self):
+        rows = {label: (data, out, err) for label, data, out, err in examples.record_cases()}
+        self.assertEqual(len(rows), 13)
+        for label, n in [('below', 1048575), ('exact', 1048576), ('over', 1048577)]:
+            data, out, err = rows[label]
+            self.assertEqual(data.index(b'\n') + 1, n)
+            self.assertEqual(out, b'b: OK\n')
+            self.assertEqual(b'maximum length' in err, n > 1048576)
+        self.assertEqual(rows['utf8-64k'][0][65535:65538], '€'.encode())
+        self.assertIn(b'Invalid UTF-8', rows['invalid'][2])
+        self.assertIn(b'maximum length', rows['invalid-over'][2])
+        with tempfile.TemporaryDirectory() as tmp, patch.object(examples.subprocess, 'run') as invoke:
+            for code, out, err in [(0, rows['over'][1], rows['over'][2]), (1, b'', rows['over'][2]),
+                                   (1, rows['over'][1], b''), (124, rows['over'][1], rows['over'][2])]:
+                invoke.side_effect = [subprocess.CompletedProcess([], code, out, err) if key == 'over' else
+                                      subprocess.CompletedProcess([], int(bool(e)), o, e) for key, (_, o, e) in rows.items()]
+                with self.assertRaisesRegex(AssertionError, 'over'):
+                    examples.records(Path('b3sum'), Path(tmp), {})
+
+    def test_record_checks_gate_cli_retention(self):
+        payload = b'one host build'
+        def build(cmd, *, cwd, env, out, timeout):
+            if cmd[0] == 'cargo':
+                directory = Path(env['CARGO_TARGET_DIR']) / 'host/release'
+                directory.mkdir(parents=True)
+                (directory / 'b3sum').write_bytes(payload)
+            return ''
+
+        def framed(binary, work, env):
+            self.assertEqual(binary.read_bytes(), payload)
+            self.assertFalse((work / 'tested-cli').exists())
+            return [[label] for label, *_ in examples.record_cases()]
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(examples, 'compare', return_value=120) as output, \
+             patch.object(examples, 'checkfile', return_value=263) as digest, \
+             patch.object(examples, 'records') as lines:
+            work = Path(tmp)
+            args = (build, 'host', 'host', 'release', ROOT, work, Path('/tools'), {})
+            lines.side_effect = AssertionError('record mismatch')
+            with self.assertRaisesRegex(AssertionError, 'record mismatch'):
+                examples.verify(*args)
+            self.assertFalse((work / 'tested-cli').exists())
+            lines.side_effect = None
+            for partial in ([], [['same']] * 13):
+                lines.return_value = partial
+                with self.assertRaisesRegex(AssertionError, 'incomplete framing'):
+                    examples.verify(*args)
+                self.assertFalse((work / 'tested-cli').exists())
+            lines.side_effect = framed
+            report = examples.verify(*args)
+            self.assertEqual(lines.call_args.args[0], output.call_args.args[0])
+            self.assertEqual(lines.call_args.args[0], digest.call_args.args[0])
+            self.assertEqual(report['examples']['record_sha256'], sha256((work / 'records.json').read_bytes()).hexdigest())
+            self.assertEqual(report['cli_sha256'], sha256((work / 'tested-cli').read_bytes()).hexdigest())
 
     def test_locked_dependency_chain(self):
         locked.lock(ROOT)
@@ -240,7 +297,9 @@ class TestB3sumVerify(unittest.TestCase):
         printed = re.findall(r'^#print axioms (\S+)$', text, flags=re.M)
         self.assertEqual(tuple(printed), check.CLAIMS)
         self.assertEqual(len(set(check.CLAIMS)), len(check.CLAIMS))
-        self.assertEqual(len(printed), 176)
+        self.assertEqual(len(printed), 202)
+        self.assertEqual(len(manifest.CLAIMS), 26)
+        self.assertEqual(len(manifest.DEFINITIONS), 35)
         self.assertEqual(len(locked.CLAIMS), 46)
         self.assertEqual(len(locked.DEFINITIONS), 47)
         self.assertEqual(len(locked.CORE_ROOTS), 5)  # PartialEq selector includes three implementations
@@ -268,12 +327,12 @@ class TestB3sumVerify(unittest.TestCase):
             linux = arch + '-unknown-linux-gnu'
             mac = arch + '-apple-darwin'
             self.assertEqual(check.claims_for(mac), check.CLAIMS)
-            self.assertEqual(len(set(check.claims_for(linux))), 184)
+            self.assertEqual(len(set(check.claims_for(linux))), 210)
             self.assertIn('B3sumVerify.Packet.exact_reads', check.claims_for(mac))
             self.assertIn('B3sumVerify.Cache.eof', check.claims_for(linux))
             self.assertNotIn('B3sumVerify.Cache.eof', check.claims_for(mac))
-            self.assertEqual(len(set(check.defs_for(linux))), 142)
-            self.assertEqual(len(set(check.defs_for(mac))), 137)
+            self.assertEqual(len(set(check.defs_for(linux))), 177)
+            self.assertEqual(len(set(check.defs_for(mac))), 172)
             self.assertIn('b3sum_api.file_end.cached_then_plain_loop.body', check.defs_for(linux))
             self.assertIn('b3sum_api.fill_loop.body', check.defs_for(mac))
             self.assertIn('b3sum_api.file_end.finish_positioned_hash', check.defs_for(mac))
@@ -284,12 +343,13 @@ class TestB3sumVerify(unittest.TestCase):
     def test_complete_proof_dag(self):
         files = {p for p in VER.rglob('*.lean') if p.parent not in (VER / 'spec', VER / 'fixtures')}
         expected = {VER / 'B3sum' / f'{key}External.lean' for key in ('Types', 'Funs')}
-        generated = {'Api/Types', 'Api/Funs', 'Api/Digest', 'Pool/Types', 'Pool/Funs'}
+        generated = {'Api/Types', 'Api/Funs', 'Api/Digest', 'Pool/Types', 'Pool/Funs',
+                     'Manifest/FlowCheck', 'Manifest/Types', 'Manifest/Funs'}
         for target in ('aarch64-apple-darwin', 'x86_64-unknown-linux-gnu'):
             modules, deps = check.plan(target)
-            self.assertEqual(deps, {'B3sum/Funs', 'Api/Funs', 'Pool/Funs'})
+            self.assertEqual(deps, {'B3sum/Funs', 'Api/Funs', 'Pool/Funs', 'Manifest/FlowCheck', 'Manifest/Funs'})
             ready = {'Aeneas', 'Blake3', 'B3sum/Funs'}
-            for name in ('Checked', *locked.API, *locked.POOL, *modules):
+            for name in ('Checked', *locked.API, *locked.POOL, *manifest.FLOW, *manifest.API, *modules):
                 self.assertNotIn(name, ready)
                 if name not in generated:
                     path = locked.lean_root(VER, name, target) / (name + '.lean')
@@ -324,7 +384,8 @@ class TestB3sumVerify(unittest.TestCase):
     def test_ci_and_docs_match_the_suite(self):
         ci = (ROOT / '.github/workflows/ci.yml').read_text().split('  verify_lean:', 1)[1]
         self.assertIn('python3 tools/verify/test_verify.py', ci)
-        self.assertIn('python3 tools/verify/run.py --jobs 3 --controls', ci)
+        self.assertIn('python3 tools/verify/run.py --jobs 3 --controls --compact --out-dir "$RUNNER_TEMP/b3sum-check"', ci)
+        self.assertIn('python3 tools/smoke_user_env.py "$RUNNER_TEMP/b3sum-check/b3sum"', ci)
         target = 'x86_64-unknown-linux-gnu'
         self.assertIn(f'{len(controls.cases_for(target))} fault controls', ci)
         for file in (ROOT / 'README.md', VER / 'README.md', ROOT / 'QUALITY.md'):
@@ -342,11 +403,132 @@ class TestB3sumVerify(unittest.TestCase):
             self.assertNotRegex(body, r'\b(?:sorry|sorryAx|admit|native_decide|run_cmd|Lean\.ofReduceBool)\b', str(p))
             self.assertNotRegex(body, r'(?m)^\s*(?:axiom|opaque|unsafe|#exit)\b|debug\.skipKernelTC', str(p))
 
+    def test_line_extraction_and_evidence(self):
+        root = 'manifest_api.check.read_check_line_bounded'
+        for target in ('aarch64-apple-darwin', 'x86_64-unknown-linux-gnu'):
+            self.assertIn('LineFlow.checked', check.claims_for(target))
+            self.assertIn('B3sumVerify.Line.exact', check.claims_for(target))
+            self.assertIn(root, check.defs_for(target))
+            self.assertIn(root + '_loop.body', certificate.EXECUTION[root])
+            self.assertIn('manifest_api.alloc.io.buf_read.BufRead.consume', certificate.EXECUTION[root])
+            for module in ('Scan', 'Step', 'Record', 'Stream'):
+                _, generated = check.plan(target, 'Manifest/' + module)
+                self.assertEqual(generated, {'Manifest/Funs', 'Manifest/FlowCheck'})
+            faults = {c[0] for c in controls.cases_for(target) if c[4].startswith('Manifest/')}
+            self.assertTrue({'line_lf', 'line_inclusive', 'line_interrupted', 'line_invalid',
+                             'line_consume', 'line_cap'} <= faults)
+
+    def test_line_suffix_round_trip(self):
+        def example():
+            # Two arms join, then share a consume using the count, not the capacity.
+            a, b = [], [{'kind': {'StorageDead': 3}}]
+            return [{'kind': {'Switch': {'branches': [{'statements': a}, {'statements': b}]}}},
+                    {'kind': {'Call': {'count': 28}}}, {'kind': {'StorageDead': 51}}]
+
+        for damage in (None, 'operand', 'cleanup', 'order'):
+            seq = example()
+            ml.distribute(seq, 0, 2)
+            left, right = ml.arms(seq[0])
+            self.assertEqual((len(seq), len(left), len(right)), (1, 2, 3))
+            if not damage:
+                ml.collect(seq, 0, 2)
+                self.assertEqual(seq, example())
+                continue
+            if damage == 'operand':
+                right[1]['kind']['Call']['count'] = 3
+            elif damage == 'cleanup':
+                left[-1]['kind']['StorageDead'] = 28
+            else:
+                left.reverse()
+            with self.assertRaises(AssertionError):
+                ml.collect(seq, 0, 2)
+
+    def test_line_marker_is_fresh_typed_and_cannot_be_observed(self):
+        def enum(name, variants):
+            path = None
+            for part in name.split('::'):
+                path = dict(Untagged=dict(parent=path, elem=dict(Ident=[part, 0])))
+            return dict(item_meta=dict(name=path, is_local=False), kind=dict(Enum=[
+                dict(id=i, name=v, fields=[] if v == 'None' else [{}], discriminant={'Signed': ['Isize', str(i)]})
+                for i, v in enumerate(variants)]))
+
+        def stmt(kind):
+            return dict(span={}, id=1, kind=kind, comments_before=[])
+
+        decls = [enum('core::result::Result', ('Ok', 'Err')), enum('core::option::Option', ('None', 'Some'))]
+        doc = dict(translated=dict(type_decls=decls))
+        option = dict(Untagged=dict(Adt=dict(id=1, generics=dict(types=['payload']))))
+        adt = dict(id=0, generics=dict(types=[option, 'error']))
+        output = dict(Untagged=dict(Adt=adt))
+        locs = [dict(index=0, ty=output, borrowck_constraints=[], drop_flag_for=None), dict(index=1)]
+        code = [stmt(dict(StorageLive=0)), stmt(dict(Loop={}))]
+        body = []
+        with patch.object(ml, 'method', return_value=(locs, code, 1, body)):
+            slot, tag, switch = ml.internal(doc, 2)
+            self.assertEqual((slot['index'], slot['ty']), (2, option))
+            self.assertEqual(tag[1]['Assign'][1]['Aggregate'][0]['Adt'][1], 0)
+            self.assertEqual(tag[2]['Assign'][1]['Aggregate'][1], [dict(Move=tag[1]['Assign'][0])])
+            self.assertEqual([n for _, n in switch['branches']], [0, 1])
+            self.assertEqual(switch['scrutinee']['Discriminant']['kind'], dict(Local=0))
+            locs.append(slot)
+            body.extend(stmt(k) for k in tag + [dict(Break=0)])
+            arms = [dict(statements=[]), dict(statements=[])]
+            code.append(stmt(dict(Switch=dict(data=switch, branches=arms))))
+            code.append(stmt('Return'))
+            syntax = ml.program(doc, 2, {}, factored=True)
+            self.assertIn('.mark', syntax)
+            self.assertIn('.inspect', syntax)
+            # A changed selector cannot be treated as the silent marker test.
+            switch['branches'][0][1] = 1
+            with self.assertRaises(AssertionError):
+                ml.program(doc, 2, {}, factored=True)
+            switch['branches'][0][1] = 0
+            for hidden in [dict(Local=0), dict(Local=2), dict(StorageDead=0)]:
+                body.insert(-1, stmt(dict(Call={'args': [hidden]})))
+                with self.assertRaises(AssertionError):
+                    ml.program(doc, 2, {}, factored=True)
+                body.pop(-2)
+            tag[2]['Assign'][1]['Aggregate'][0]['Adt'][1] = 1
+            with self.assertRaises(AssertionError):
+                ml.program(doc, 2, {}, factored=True)
+            decls[0]['kind']['Enum'][0]['name'] = 'Err'
+            with self.assertRaises(AssertionError):
+                ml.internal(doc, 2)
+
+    def test_reader_binding_and_delta(self):
+        types = ('@[discriminant isize, rust_type "core::io::error::ErrorKind"]\n'
+                 'inductive core.io.error.ErrorKind where\n| Interrupted\n'
+                 '@[discriminant isize]\ninductive err.Error where\n| Msg')
+        self.assertEqual(manifest.bind_types(types), types.replace('discriminant isize, ', '')
+                         .replace('@[discriminant isize]\n', ''))
+        for bad in [types + '\n@[discriminant usize]', types.replace('err.Error', 'other.Error'),
+                    types.replace('isize', 'i32')]:
+            with self.assertRaises(AssertionError):
+                manifest.bind_types(bad)
+        dev = 'namespace manifest_api\ntupled_args + 1#usize\nlet i3 ← max_bytes - i2\nif take > i3'
+        rel = ('namespace manifest_api\nok (Std.Usize.wrapping_add tupled_args 1#usize)\n'
+               'let i3 ← lift (Std.Usize.wrapping_sub max_bytes i2)\nif take > i3')
+        with self.assertRaises(AssertionError):
+            manifest.bind(manifest.bind(dev))
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b = Path(tmp) / 'dev', Path(tmp) / 'release'
+            for path, text in [(a, dev), (b, rel)]:
+                path.mkdir()
+                (path / 'Types.lean').write_text(manifest.bind_types(types))
+                (path / 'Funs.lean').write_text(manifest.bind(text))
+            self.assertEqual(manifest.profile_delta(a, b), {'release_wraps': 2})
+            for old, new in [('1#usize', '0#usize'), ('max_bytes i2', 'i2 max_bytes'), ('>', '>='),
+                             ('wrapping_sub', 'wrapping_add'), ('Usize.', 'U64.')]:
+                (b / 'Funs.lean').write_text(manifest.bind(rel.replace(old, new)))
+                with self.assertRaises(AssertionError):
+                    manifest.profile_delta(a, b)
+
     def test_controls_match_unique_source_lines(self):
         names = set()
         modules = set()
         profiles = set()
-        self.assertEqual(len(controls.cases_for('aarch64-apple-darwin')), 79)
+        self.assertEqual(len(controls.cases_for('aarch64-apple-darwin')), 91)
+        self.assertEqual(len(controls.LINE_CONTROLS), 12)
         for name, rel, old, new, mod, prof in controls.cases_for('x86_64-unknown-linux-gnu'):
             self.assertNotIn(name, names)
             names.add(name)
@@ -366,9 +548,10 @@ class TestB3sumVerify(unittest.TestCase):
         self.assertEqual(modules, {'Dispatch', 'Output', 'Check', 'Order', 'Outboard', 'Verdict', 'Emission',
                                    'Packet', 'Capped', 'Promote', 'LinuxRead', 'LinuxEof',
                                    'Hex', 'Writes', 'Stdout', 'Layout', 'Printer', 'Schedule', 'Join',
-                                   'Compare', 'Parent', 'Walk/Hash', 'Platform', 'Key', 'Modes'})
+                                   'Compare', 'Parent', 'Walk/Hash', 'Platform', 'Key', 'Modes',
+                                   'Manifest/Scan', 'Manifest/Step', 'Manifest/Record'})
         self.assertEqual(profiles, {'dev', 'release'})
-        self.assertEqual(len(names), 83)
+        self.assertEqual(len(names), 95)
 
     def test_profile_drift_preserves_operands(self):
         dev = ('let i ← n + 1#usize\n' * 30 + 'let len1 ← len - i2\n'
@@ -426,19 +609,29 @@ class TestB3sumVerify(unittest.TestCase):
                 name = f'src/{f}.rs'
                 (src / name).write_text(f)
                 files.append(dict(name={'Local': name}, contents=f, crate_name='b3sum'))
-            target = {'key': 'verified', 'value': {'target_pointer_size': 8, 'is_little_endian': True}}
+            arch = 'x86_64-unknown-linux-gnu'
+            cfg = dict(arch='X86_64', target_pointer_size=8, is_little_endian=True, panic_strategy='Abort')
+            target = {'key': arch, 'value': cfg}
             checked = dict(ub_checks=False, overflow_checks=False, contract_checks=False)
             body = dict(crate_name='b3sum', preset='Aeneas', files=files,
                         target_information=[target], runtime_checks=checked)
             doc.write_text(json.dumps(dict(charon_version=check.CHARON, has_errors=False, translated=body)))
-            check.check_llbc(doc, 'verified', 'release', src)
+            check.check_llbc(doc, arch, 'release', src)
             with self.assertRaises(AssertionError):
-                check.check_llbc(doc, 'verified', 'dev', src)
+                check.check_llbc(doc, arch, 'dev', src)
             with self.assertRaises(AssertionError):
-                check.check_llbc(doc, 'other', 'release', src)
+                check.check_llbc(doc, 'aarch64-apple-darwin', 'release', src)
+            for bad in [dict(panic_strategy='Unwind'), dict(arch='AArch64'), dict(target_pointer_size=4),
+                        dict(is_little_endian=False)]:
+                target['value'] = cfg | bad
+                doc.write_text(json.dumps(dict(charon_version=check.CHARON, has_errors=False, translated=body)))
+                with self.assertRaises(AssertionError):
+                    check.check_llbc(doc, arch, 'release', src)
+            target['value'] = cfg
+            doc.write_text(json.dumps(dict(charon_version=check.CHARON, has_errors=False, translated=body)))
             (src / 'src/check.rs').write_text('changed')
             with self.assertRaises(AssertionError):
-                check.check_llbc(doc, 'verified', 'release', src)
+                check.check_llbc(doc, arch, 'release', src)
 
     def test_binder_is_reversible_and_retains_shift_operand(self):
         raw = ('namespace b3sum_api\ndef output.for_each_output_block_loop (output : Unit) :=\n'
@@ -740,6 +933,23 @@ class TestB3sumVerify(unittest.TestCase):
                 if name in controls.STRICT_CONTEXT:
                     with self.assertRaises(AssertionError):
                         controls.require_strict_goal(name, valid.replace(context, '', 1))
+
+    def test_record_faults_require_all_equations_with_their_witnesses(self):
+        self.assertEqual({x[0] for x in controls.LINE_CONTROLS}, set(controls.LINE_GOALS))
+        self.assertEqual(sum(map(len, controls.LINE_GOALS.values())), 20)
+        for name, _, _, _, target, _ in controls.LINE_CONTROLS:
+            line = f'/{target}.lean:4:1: error: unsolved goals\n'
+            examples = [line + f'{witness}\n⊢ {x} =\n  {y}\n' for x, y, witness in controls.LINE_GOALS[name]]
+            evidence = ''.join(examples)
+            self.assertTrue(controls.proof_error(check.LeanFailure(target, 1, evidence), target))
+            controls.require_line_goal(name, evidence)
+            for i, (left, right, ctx) in enumerate(controls.LINE_GOALS[name]):
+                for wrong in ['', line + f'{ctx}\n⊢ {right} = {left}', line + f'{ctx}\n⊢ {left}\n⊢ {right}',
+                              line + f'{ctx}\n⊢ {left}\ncase other\n⊢ {right}', line + f'⊢ {left} = {right}',
+                              line + f'{ctx}\n⊢ other{left} = {right}', line + f'{ctx}\n⊢ {left} = {right}o',
+                              line + f'{ctx}\n⊢ {left} = {right}\n⊢ True']:
+                    with self.subTest(name=name, index=i, wrong=wrong), self.assertRaises(AssertionError):
+                        controls.require_line_goal(name, ''.join([*examples[:i], wrong + '\n', *examples[i+1:]]))
 
     def test_serial_controls_require_disputed_operands_in_one_goal(self):
         for target in ('aarch64-apple-darwin', 'x86_64-unknown-linux-gnu'):

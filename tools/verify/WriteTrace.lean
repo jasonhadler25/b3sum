@@ -6,21 +6,6 @@ import Writes
 open Aeneas Aeneas.Std Result b3sum_api Checked
 namespace B3sumVerify.Writes
 
-theorem prior {α β : Type} {x : Result α} {f : α → Result β} {y : β}
-    (run : Std.bind x f = ok y) : ∃ v, x = ok v ∧ f v = ok y := by
-  cases x with
-  | ret a => exact ⟨a,rfl,by rwa [bind_ok] at run⟩
-  | vis e k => rw [bind_vis] at run; exact absurd run vis_not_ok
-  | div => rw [bind_div] at run; exact absurd run div_not_ok
-
-section
-unseal Result
-private theorem admissible (P : Answer → Prop) :
-    Lean.Order.admissible (fun x : Result Answer => ∀ a, x = ok a → P a) := by
-  intro c hc all a run
-  exact all (ok a) (Data.Coinductive.ITree.csup_ret_mem hc run) a rfl
-end
-
 variable [files : FileCalls] {R : Type} (d : Write R)
 
 private def Post (v : State R) (a : Answer) : Prop :=
@@ -31,7 +16,7 @@ private theorem readback (b : S U8) (s : R) (k : Usize) (a : Answer)
     (ret : output.write_all_with_loop d b s k = ok a) : Post d (b,s,k) a := by
   let step : State R → _ := fun (bytes,r,w) => output.write_all_with_loop.body d bytes r w
   let inv := fun (f : State R → Result Answer) => ∀ v a, f v = ok a → Post d v a
-  have adm : Lean.Order.admissible inv := Lean.Order.admissible_pi_apply _ fun _ => admissible _
+  have adm : Lean.Order.admissible inv := Lean.Order.admissible_pi_apply _ fun _ => admissible_ok _
   refine Std.loop.fixpoint_induct step inv adm ?_ (b,s,k) a ret
   rintro run ih ⟨b,s,k⟩ a h fit
   dsimp only [step] at h

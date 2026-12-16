@@ -171,28 +171,6 @@ theorem outbuf_flush_err_poisons (ob : output.OutBuf) (hp : ob.poisoned = false)
   split <;> simp only [bind_ok]
 
 omit files in
-private theorem list_clone_u8 (l : List U8) :
-    List.clone core.clone.CloneU8.clone l = ok ⟨l, rfl⟩ := by
-  induction l with
-  | nil => rfl
-  | cons x t ih =>
-    simp [List.clone, List.mapM_with_length, liftFun1, core.clone.impls.CloneU8.clone] at ih ⊢
-    rw [ih]; simp [Std.bind_tc_eq, Functor.map, bind_ok]
-
-omit files in
-private theorem vec_extend_from_slice_u8 (v : alloc.vec.Vec U8) (s : S U8)
-    (hfit : v.val.length + s.val.length ≤ UScalar.max .Usize) :
-    ∃ v', alloc.vec.Vec.extend_from_slice core.clone.CloneU8 v s = ok v' ∧
-      v'.val = v.val ++ s.val := by
-  have hle : v.length + s.length ≤ Usize.max := by
-    simpa [alloc.vec.Vec.length, Slice.length, Usize.max, UScalar.max, Usize.numBits, UScalarTy.Usize_numBits_eq] using hfit
-  have hle' : (v.val ++ s.val).length ≤ Usize.max := by rw [List.length_append]; exact hle
-  refine ⟨alloc.vec.Vec.from (v.val ++ s.val) hle', ?_, by simp [alloc.vec.Vec.from, alloc.vec.Vec.val, Slice.from_val]⟩
-  simp only [alloc.vec.Vec.extend_from_slice, hle, ↓reduceDIte]
-  change (do let s' ← List.clone core.clone.CloneU8.clone s.val; ok _) = _
-  rw [list_clone_u8, Std.bind_tc_eq, bind_ok]
-
-omit files in
 theorem out_buf_cap_val : ∃ c : Usize, output.OUT_BUF_CAP = ok c ∧ c.val = 32768 := by
   obtain ⟨c, hc_ok, hc_v⟩ := Checked.succeeds (UScalar.mul_spec (x := 32#usize) (y := 1024#usize)
     (by rw [lit, lit]; have := usize_max_ge; omega))

@@ -37,12 +37,12 @@ theorem overflow (o : Buf) (hp : o.poisoned = false) (s : S U8)
   simp only [output.OutBuf.write_bytes,check_poison_exact,hp,Bool.false_eq_true,↓reduceIte,
     core.result.Result.Insts.CoreOpsTry.branch,And.intro add wrapped,size,gt,bind_ok,
     Stdout.flush_as_write o hp,Std.bind_assoc] at run
-  obtain ⟨⟨w,z⟩,req,more⟩ := Writes.prior run
+  obtain ⟨⟨w,z⟩,req,more⟩ := Checked.prior run
   refine ⟨w,z,req,?_⟩
   intro success big
   have ge : s.len ≥ cap := (UScalar.le_equiv ..).mpr (by rw [value]; exact big)
   simp only [success,bind_ok,uncurry_apply_pair,ge,↓reduceIte] at more
-  obtain ⟨⟨n,r⟩,sent,_⟩ := Writes.prior more
+  obtain ⟨⟨n,r⟩,sent,_⟩ := Checked.prior more
   exact ⟨n,r,sent⟩
 
 theorem success {s : S U8} {w : Usize} (ok : output.write_all_stdout s = Result.ok (w,.Ok ())) :

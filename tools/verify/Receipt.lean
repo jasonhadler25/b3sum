@@ -82,7 +82,7 @@ theorem Possible.first {α β : Type} {x : Result α} {f : α → Result β}
     (h : Possible (Std.bind x f)) : Possible x := by
   rcases h with good | ⟨a,ret⟩
   · exact .inl good
-  obtain ⟨v,run,_⟩ := Writes.prior ret; exact .inr ⟨v,run⟩
+  obtain ⟨v,run,_⟩ := Checked.prior ret; exact .inr ⟨v,run⟩
 
 def Receipt (old : Bool) (expected : List UInt8) (x : Result (Reply × Buf)) : Prop :=
   ∃ z p paid, x = ok (z,p) ∧ Reports expected paid z ∧ p.buf.val = [] ∧

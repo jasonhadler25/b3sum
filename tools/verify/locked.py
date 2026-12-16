@@ -136,11 +136,11 @@ def stage(root: Path, env: dict, dest: Path, run) -> dict:
             'manifest_sha256': sha256(manifest.read_bytes()).hexdigest(), 'lock_sha256': sha256(cargo_lock).hexdigest()}
 
 
-def capture(path: Path, root: Path, target: str, prof: str, *, pool: bool) -> dict:
+def source_inputs(path: Path, root: Path, target: str, prof: str, name: str) -> dict:
+    """Common profile, target and local source-byte identity for every slice."""
     doc = json.loads(path.read_bytes())
     assert doc['charon_version'] == '0.1.341' and doc['has_errors'] is False
     crate = doc['translated']
-    name = 'b3sum' if pool else 'blake3_servil_core'
     assert crate['crate_name'] == name and crate['preset'] == 'Aeneas'
     info, = crate['target_information']
     cfg = info['value']
@@ -157,6 +157,11 @@ def capture(path: Path, root: Path, target: str, prof: str, *, pool: bool) -> di
             data = f['contents'].encode()
             assert data == src.read_bytes(), rel
             inputs[rel] = sha256(data).hexdigest()
+    return inputs
+
+
+def capture(path: Path, root: Path, target: str, prof: str, *, pool: bool) -> dict:
+    inputs = source_inputs(path, root, target, prof, 'b3sum' if pool else 'blake3_servil_core')
     needed = {'src/main.rs'} if pool else {
         'src/lib.rs', 'src/throughput.rs', 'src/convenience.rs', 'src/platform.rs', 'src/tree.rs', 'src/ct.rs',
         'src/hasher.rs',
@@ -229,13 +234,18 @@ def match_callers(app: Path, core: Path, pool: Path, index: str) -> list[str]:
     return list(calls)
 
 
-def translation(output: str, funs: str, pool: bool) -> None:
+def complete(output: str, funs: str, expected=()) -> str:
     clean = re.sub(r'\033\[[0-9;]*m', '', output)
     assert '[Error' not in clean and 'partial file' not in clean
     warnings = [s for s in clean.splitlines() if '[Warn' in s]
-    assert warnings == ([] if pool else ['[Warn ] ' + ZIP]), warnings
+    assert warnings == list(expected), warnings
     body = re.sub(r'/-.*?-/', '', funs, flags=re.S)
     assert not re.search(r'\b(?:sorry|sorryAx|admit|axiom|unsafe|opaque|native_decide)\b', body)
+    return body
+
+
+def translation(output: str, funs: str, pool: bool) -> None:
+    body = complete(output, funs, [] if pool else ['[Warn ] ' + ZIP])
     if not pool:
         # Both mixed zip sites use the dictionary and mutable writeback
         # in Api/Calls.lean. Implicit Drop has no executable replacement.

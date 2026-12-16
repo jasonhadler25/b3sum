@@ -425,8 +425,36 @@ def serial_cases(target: str):
     return SERIAL_CONTROLS + (ARM_COMPARE if check.locked.arm(target) else INTEL_COMPARE)
 
 
+# Change the Rust, not an operation after the control-flow check.
+LINE_CONTROLS = (
+    ('line_cap', 'src/check.rs', 'MAX_CHECK_LINE_BYTES: usize = 1 << 20',
+     'MAX_CHECK_LINE_BYTES: usize = 1 << 19', 'Manifest/Scan', 'release'),
+    ('line_lf', 'src/check.rs', r"avail.iter().position(|&b| b == b'\n')",
+     r"avail.iter().position(|&b| b == b'\r')", 'Manifest/Scan', 'dev'),
+    ('line_before_lf', 'src/check.rs', 'newline.map_or(avail.len(), |pos| pos + 1)',
+     'newline.map_or(avail.len(), |pos| pos)', 'Manifest/Scan', 'release'),
+    ('line_interrupted', 'src/check.rs', 'io::ErrorKind::Interrupted => continue',
+     'io::ErrorKind::WouldBlock => continue', 'Manifest/Step', 'dev'),
+    ('line_inclusive', 'src/check.rs', 'take > max_bytes - raw.len()',
+     'take >= max_bytes - raw.len()', 'Manifest/Step', 'release'),
+    ('line_consume', 'src/check.rs', 'reader.consume(take);',
+     'let offered = avail.len(); reader.consume(offered);', 'Manifest/Step', 'dev'),
+    ('line_copy', 'src/check.rs', 'raw.extend_from_slice(&avail[..take]);',
+     'raw.extend_from_slice(&avail[..avail.len()]);', 'Manifest/Step', 'release'),
+    ('line_stop', 'src/check.rs', 'if newline.is_some() {',
+     'if !newline.is_some() {', 'Manifest/Step', 'dev'),
+    ('line_remaining', 'src/check.rs', 'take > max_bytes - raw.len()',
+     'take > max_bytes', 'Manifest/Step', 'release'),
+    ('line_long', 'src/check.rs', 'return Ok(Some(Err(format_err!("Check line exceeds maximum length"))));',
+     'return Ok(None);', 'Manifest/Record', 'dev'),
+    ('line_invalid', 'src/check.rs', 'Err(_) => Ok(Some(Err(format_err!("Invalid UTF-8 in check line"))))',
+     'Err(_) => Ok(None)', 'Manifest/Record', 'release'),
+    ('line_empty', 'src/check.rs', 'if raw.is_empty() {', 'if !raw.is_empty() {', 'Manifest/Record', 'dev'),
+)
+
+
 def cases_for(target: str):
-    return CONTROLS + (LINUX_CONTROLS if check.linux(target) else ()) + serial_cases(target)
+    return CONTROLS + (LINUX_CONTROLS if check.linux(target) else ()) + serial_cases(target) + LINE_CONTROLS
 
 
 # As in BLAKE3 tools/verify/api/control_result.py, require a positive
@@ -542,10 +570,9 @@ STRICT_CONTEXT = {
 }
 
 
-def require_disagreement(name: str, output: str, expected: tuple[str, str], witness: str = '') -> None:
+def disagreements(output: str):
     lines = output.splitlines()
     errors = [(i, m[2]) for i, line in enumerate(lines) if (m := _LOCATION.match(line))]
-    count = 0
     for n, (i, msg) in enumerate(errors):
         if msg in _SECONDARY:
             continue
@@ -554,9 +581,14 @@ def require_disagreement(name: str, output: str, expected: tuple[str, str], witn
         end = errors[n+1][0] if n+1 < len(errors) else len(lines)
         context, _, goals = '\n'.join(lines[i+1:end]).partition('⊢')
         first = re.split(r'(?m)^case |^⊢', goals, maxsplit=1)[0]
-        goal = ' '.join(first.split())
+        yield msg, ' '.join(context.split()), ' '.join(first.split()), first == goals
+
+
+def require_disagreement(name: str, output: str, expected: tuple[str, str], witness: str = '') -> None:
+    count = 0
+    for _, context, goal, _ in disagreements(output):
         assert all(term in goal for term in expected), (name, goal[:800])
-        assert witness in ' '.join(context.split()), name
+        assert witness in context, name
         count += 1
     # Both sides of the retry test and both forms of Cow are checked.
     assert count == (2 if name in ('stdout_retry_other', 'path_skip_backslash') else 1), (name, count)
@@ -605,6 +637,52 @@ def require_serial_goal(name: str, target: str, output: str) -> None:
     require_disagreement(name, output, serial_goals(target)[name], SERIAL_CONTEXT.get(name, ''))
 
 
+# One (mutant, required, local witness) per proof diagnostic. In particular
+# check the fitting case of >=, not just the failing simplification when
+# the offered portion is strictly too large. No crossing case boundaries.
+_NONE = 'ok (core.result.Result.Ok none, u, t)'
+_INVALID_LINE = 'err.Error.Msg "Invalid UTF-8 in check line"'
+_STATES = ('v, true', 'u, false', 'v, true')  # overflow, fits, already long
+LINE_GOALS = {
+    'line_cap': [('1#usize <<< 19#i32', 'ok 1048576#usize', 'amount : 1#usize <<< 20#i32')],
+    'line_lf': [('decide (b = 13#u8)', 'decide (b = 10#u8)', 'b : U8')],
+    'line_before_lf': [('ok i', 'ok n', 'v : ↑n = ↑i + 1')],
+    'line_interrupted': [('Services.kind e = core.io.error.ErrorKind.WouldBlock',
+                          'Services.kind e = core.io.error.ErrorKind.Interrupted then ok (ControlFlow.cont',
+                          'fill : d.fill_buf r = ok (core.result.Result.Err e, t)')],
+    'line_inclusive': [('if n ≥ left then', 'ControlFlow.cont (z, v, true)', 'gt : n > left'),
+                       ('if n ≥ left then', 'ControlFlow.cont (z, u, false)', 'le : ¬n > left')],
+    'line_remaining': [('if n > m then', 'ControlFlow.cont (z, v, true)', 'small : ↑m < (↑v).length + ↑n'),
+                       ('if n > m then', 'ControlFlow.cont (z, u, false)', 'len : ↑left = ↑m - (↑v).length')],
+    'line_consume': [('d.consume t (Slice.len s)', 'let z ← d.consume t n if last = true then ok '
+                      f'(ControlFlow.done (core.result.Result.Ok none, z, {state}))', 'cut : Cut s n last')
+                     for state in _STATES],
+    'line_copy': [('s { «end» := Slice.len s }', 'ControlFlow.cont (z, u, false)',
+                   's { «end» := n } = ok part')],
+    'line_stop': [(f'if last = true then ok (ControlFlow.cont (reader2, {state}))',
+                   f'if last = true then ok (ControlFlow.done (core.result.Result.Ok none, z, {state}))',
+                   'finish : core.option.Option.is_some pos = last') for state in _STATES],
+    'line_long': [(_NONE, 'err.Error.Msg "Check line exceeds maximum length"',
+                   'ok (core.result.Result.Ok none, t, u, true)')],
+    'line_invalid': [(_NONE, _INVALID_LINE, 'valid : ¬(encoded ↑u).IsValidUTF8')],
+    'line_empty': [('core.str.converts.from_utf8 (alloc.vec.Vec.deref u)', _NONE, 'emp : ↑u = []'),
+                   (_NONE, 'some (core.result.Result.Ok (alloc.vec.Vec.deref u))', 'valid : (encoded ↑u).IsValidUTF8'),
+                   (_NONE, _INVALID_LINE, 'valid : ¬(encoded ↑u).IsValidUTF8')],
+}
+
+
+def require_line_goal(name: str, output: str) -> None:
+    def term(text):
+        return r"(?<![\w'])" + re.escape(text) + r"(?![\w'])"
+
+    observed = list(disagreements(output))
+    assert len(observed) == len(LINE_GOALS[name]), (name, len(observed))
+    for (left, right, witness), (msg, context, goal, single) in zip(LINE_GOALS[name], observed, strict=True):
+        assert msg == 'unsolved goals' and single and goal, name
+        assert re.search(term(witness), context), (name, witness)
+        assert re.search(term(left) + '.* = .*' + term(right), goal), (name, goal[:800])
+
+
 def copy_crate(dst: Path) -> None:
     dst.mkdir(parents=True)
     for name in ('Cargo.toml', 'Cargo.lock', 'src', 'build.rs', 'build_version.rs'):
@@ -633,7 +711,10 @@ def run_control(ctrl, target: str, work_root: Path, env: dict, aeb: Path, leanbi
         count = text.count(old)
         assert count == 1, f'control {name}: expected 1 match in {rel}, got {count}'
         fpath.write_text(text.replace(old, new, 1))
-        expected_change = 'Pool/Funs' if expected_mod == 'Schedule' else 'B3sum/Funs'
+        if ctrl in LINE_CONTROLS:
+            expected_change = 'Manifest/Funs'
+        else:
+            expected_change = 'Pool/Funs' if expected_mod == 'Schedule' else 'B3sum/Funs'
 
     # Same translation, target, profile, binder and Lean flags as the baseline.
     # Only a module-specific Lean failure is even a candidate for evidence.
@@ -653,6 +734,8 @@ def run_control(ctrl, target: str, work_root: Path, env: dict, aeb: Path, leanbi
             require_strict_goal(name, failure.output)
         if ctrl in serial_cases(target):
             require_serial_goal(name, target, failure.output)
+        if ctrl in LINE_CONTROLS:
+            require_line_goal(name, failure.output)
     else:
         raise AssertionError(f'{name}: survived in {expected_mod}')
 
@@ -662,7 +745,10 @@ def run_control(ctrl, target: str, work_root: Path, env: dict, aeb: Path, leanbi
 
     if 'Api/Funs' in generated:
         generated.add('Api/Digest')
-    changed = {m for m in generated if funs(cout, m) != funs(baseline, m)}
+    # The generated decision-tree proof must pass for the changed program too.
+    # Changes to that proof alone can never count for a Rust fault.
+    generated.discard('Manifest/FlowCheck')
+    changed = {m for m in generated if funs(cout, m).split() != funs(baseline, m).split()}
     assert changed == {expected_change}, f'{name}: unexpected translated changes: {changed}'
     elapsed = round(time.monotonic() - t0, 2)
     print(f'[control] PASS {name} ({prof}) -> {evidence} ({elapsed}s)', flush=True)
@@ -677,6 +763,7 @@ def check_baseline(path: Path, target: str) -> str:
     assert info['input_sha256'] == check.input_digest(), 'baseline out of date; rerun check.py'
     assert info['profile_delta'] == check.check_profile_delta(path / 'dev', path / 'release', target)
     assert info['core_delta'] == check.locked.profile_delta(path / 'dev/gen', path / 'release/gen', target)
+    assert info['manifest_delta'] == check.manifest.profile_delta(path / 'dev/gen/Manifest', path / 'release/gen/Manifest')
     for prof in ('dev', 'release'):
         data = info['profiles'][prof]
         assert data['target'] == target and data['profile'] == prof
@@ -686,6 +773,11 @@ def check_baseline(path: Path, target: str) -> str:
         assert data['types_sha256'] == check.sha256((path / prof / 'gen/B3sum/Types.lean').read_bytes()).hexdigest()
         assert data['external_templates'] == check.external_templates(path / prof / 'raw', target)
         check.locked.check_record(path / prof, ROOT, data, target, prof, Path(os.environ['CARGO_HOME']))
+        check.manifest.check_record(path / prof, ROOT, data['manifest'], target, prof)
+        assert data['manifest']['inputs'].items() <= data['inputs'].items()
+        records = (path / prof / 'records.json').read_bytes()
+        assert data['examples']['record_sha256'] == check.sha256(records).hexdigest()
+        assert data['examples']['record_rows'] == len(json.loads(records)) == 13
         for key, file in [('raw_sha256', 'b3sum.llbc'), ('adapted_sha256', 'adapted/b3sum.llbc')]:
             assert data['output_lower'][key] == check.sha256((path / prof / file).read_bytes()).hexdigest(), file
         cert = data['certificate']

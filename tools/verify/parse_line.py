@@ -183,19 +183,29 @@ def check_record(w: Path, root: Path, receipt: dict, target: str, prof: str):
     assert receipt == stage(w, inputs, records, write=False)
 
 
-def profile_delta(dev: Path, release: Path):
+def arithmetic(dev: Path, release: Path, additional):
+    """Two extractions of hex_half_byte share five wrapping operations.
+    Compare, never rewrite proof inputs. Preserve literal whitespace.
+    """
     assert (dev / 'Types.lean').read_bytes() == (release / 'Types.lean').read_bytes()
-    checked, wrapped = [(folder / 'Funs.lean').read_text() for folder in (dev, release)]
-    assert 'wrapping_' not in checked and wrapped.count('wrapping_') == 8
-    for width, op, x, y, count in (
-            ('U8', 'sub', 'b', '48#u8', 1), ('U8', 'sub', 'b', '97#u8', 2),
-            ('U8', 'add', 'i', '10#u8', 2), ('U8', 'mul', '16#u8', 'val', 1),
-            ('U8', 'add', 'i1', 'val1', 1), ('Usize', 'mul', '2#usize', 'i1', 1)):
+    checked, wrapped = [(folder / 'Funs.lean').read_bytes().decode() for folder in (dev, release)]
+    sites = (('U8', 'sub', 'b', '48#u8', 1), ('U8', 'sub', 'b', '97#u8', 2),
+             ('U8', 'add', 'i', '10#u8', 2), ('U8', 'mul', '16#u8', 'val', 1), *additional)
+    assert 'wrapping_' not in checked and wrapped.count('wrapping_') == sum(row[-1] for row in sites)
+    for width, op, x, y, count in sites:
         call = f'lift (Std.{width}.wrapping_{op} {x} {y})'
-        assert wrapped.count(call) == count
-        wrapped = wrapped.replace(call, f"{x} {dict(sub='-', add='+', mul='*')[op]} {y}")
-    # One extra line break in `hex_half_byte`. Never normalize whitespace
-    # inside the checkfile delimiters (including GNU's two spaces).
+        assert wrapped.count(call) == count, call
+        if op == 'shl':
+            assert width == 'U32' and y == '(IScalar.hcast .U32 4#i32)'
+            y = '4#i32'
+        wrapped = wrapped.replace(call, f"{x} {dict(sub='-', add='+', mul='*', shl='<<<')[op]} {y}")
+    # The extra line break in `hex_half_byte`.
     wrapped = wrapped.replace('then\n      let i ← b - 48#u8\n      ok', 'then let i ← b - 48#u8\n         ok')
+    return checked, wrapped
+
+
+def profile_delta(dev: Path, release: Path):
+    checked, wrapped = arithmetic(dev, release, (
+        ('U8', 'add', 'i1', 'val1', 1), ('Usize', 'mul', '2#usize', 'i1', 1)))
     assert checked == wrapped, 'review parser profile differences'
     return {'release_wraps': 8}

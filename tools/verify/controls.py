@@ -483,9 +483,32 @@ PARSE_CONTROLS = (
 )
 
 
+DECODE_CONTROLS = (
+    ('escape_shift', 'src/check.rs', 'cp = (cp << 4) |', 'cp = (cp << 3) |', 'Decode/Advance', 'release'),
+    ('escape_digit', 'src/check.rs',
+     'let nib = hex_half_byte(b).map_err(|_| format_err!("Invalid backslash escape"))?;',
+     'let nib = hex_half_byte(b).map_err(|_| format_err!("Invalid hex"))?;', 'Decode/Advance', 'dev'),
+    ('escape_final', 'src/check.rs', 'unescaped.push_str(path);', 'unescaped.push_str("trail");', 'Decode/Lead', 'dev'),
+    ('escape_slash', 'src/check.rs', 'ensure!(i < path.len() - 1,',
+     'ensure!(i <= path.len() - 1,', 'Decode/Lead', 'release'),
+    ('escape_short', 'src/check.rs', r"unescaped.push('\\');" + '\n                path = &rest[1..];',
+     r"unescaped.push('\\');" + '\n                path = &rest[0..];', 'Decode/Short', 'release'),
+    ('escape_digit2', 'src/check.rs', 'let lo = hex_half_byte(bytes[2])',
+     'let lo = hex_half_byte(bytes[1])', 'Decode/Hex', 'dev'),
+    ('escape_ascii', 'src/check.rs', 'ensure!(val <= 0x7f,', 'ensure!(val <= 0x80,', 'Decode/Hex', 'release'),
+    ('escape_three', 'src/check.rs', 'path = &rest[3..];', 'path = &rest[2..];', 'Decode/Hex', 'dev'),
+    ('escape_length', 'src/check.rs', '(1..=6).contains(&hex.len())',
+     '(1..=7).contains(&hex.len())', 'Decode/Unicode', 'release'),
+    ('escape_scalar', 'src/check.rs', 'char::from_u32(cp).ok_or_else',
+     'char::from_u32(cp & 0xffff).ok_or_else', 'Decode/Unicode', 'dev'),
+    ('escape_right', 'src/check.rs', 'path = &after_brace[end + 1..];',
+     'path = &after_brace[end + 0..];', 'Decode/Unicode', 'release'),
+)
+
+
 def cases_for(target: str):
     return (CONTROLS + (LINUX_CONTROLS if check.linux(target) else ()) + serial_cases(target)
-            + LINE_CONTROLS + PARSE_CONTROLS)
+            + LINE_CONTROLS + PARSE_CONTROLS + DECODE_CONTROLS)
 
 
 # As in BLAKE3 tools/verify/api/control_result.py, require a positive
@@ -740,17 +763,60 @@ PARSE_GOALS = {
 }
 
 
+# A token that the changed decoder would consume or reject, and the
+# expected reply. Keep the bad-digit and invalid-scalar exits distinct.
+_ESCAPE_ERR = 'ok (done (core.result.Result.Err (err.Error.Msg "Invalid backslash escape")))'
+_ESCAPE_BAD = 'ok (done invalid)'
+_HEX_OK = 'ok (cont (t, acc ++ a ++ String.ofList [Char.ofNat (16 * ↑h + ↑l)]))'
+_UNI_OK = 'ok (cont (t, acc ++ a ++ String.ofList [Char.ofNat (number ds)]))'
+_UTF8_SEVEN = '{ start := 1#usize, «end» := 7#usize, exhausted := false } l'
+_SCALAR = 'lift (cp &&& 65535#u32) let r2 ← match if (↑i5).isValidChar'
+_VALID = '(number ds).isValidChar'
+DECODE_GOALS = {
+    'escape_shift': [('cp.wrapping_shl (IScalar.hcast UScalarTy.U32 3#i32) ||| core.convert.num.FromU32U8.from v',
+                      'z ||| core.convert.num.FromU32U8.from v)',
+                      'lift (cp.wrapping_shl (IScalar.hcast UScalarTy.U32 4#i32)) = ok z')],
+    'escape_digit': [('ok (err.Error.Msg "Invalid hex")', 'ok (err.Error.Msg "Invalid backslash escape")',
+                      'hex : check.hex_half_byte b = ok (core.result.Result.Err e)')],
+    'escape_final': [('acc ++ decode_api.toStr "trail"', 'ok (done (core.result.Result.Ok (acc ++ s)))',
+                      'no : core.str.Str.find Char.Insts.CoreStrPatternPattern s (Char.ofNat 92) = ok none')],
+    'escape_slash': [('↑i ≤ ↑p →', _ESCAPE_ERR, 'no : ¬i < p')],
+    'escape_short': [(r"(String.ofList ['\\'] ++ b) { start := 0#usize }",
+                      r"ok (cont (b, acc ++ a ++ String.ofList ['\\']))",
+                      r"(String.ofList ['\\'] ++ b) { start := 1#usize } = ok b")],
+    'escape_digit2': [('let val2 ← i6 + hv', _ESCAPE_ERR, 'call : check.hex_half_byte y = ok (core.result.Result.Err e)'),
+                      ('let val2 ← m + hv', _HEX_OK, 'add : m + lv = ok b'),
+                      ('let val2 ← m + hv', _ESCAPE_BAD, 'add : m + lv = ok b')],
+    'escape_ascii': [('if 16 * ↑h + ↑l ≤ 128', _HEX_OK, 'low : 16 * ↑h + ↑l ≤ 127'),
+                     ('if 16 * ↑h + ↑l ≤ 128', _ESCAPE_BAD, 'low : ¬16 * ↑h + ↑l ≤ 127')],
+    'escape_three': [('("x" ++ digits [h, l] ++ t) { start := 2#usize }', _HEX_OK,
+                      '("x" ++ digits [h, l] ++ t) { start := 3#usize } = ok t')],
+    'escape_length': [(_UTF8_SEVEN, _ESCAPE_BAD, 'okSize : ¬(1 ≤ x.utf8ByteSize ∧ x.utf8ByteSize ≤ 6)'),
+                      (_UTF8_SEVEN, _ESCAPE_BAD, 'run : walk { slice := w, i := 0 } 0#u32 = ok (z, some invalid)'),
+                      (_UTF8_SEVEN, _ESCAPE_ERR, 'valid : ¬' + _VALID), (_UTF8_SEVEN, _UNI_OK, 'valid : ' + _VALID)],
+    'escape_scalar': [(_SCALAR, _ESCAPE_ERR, 'valid : ¬' + _VALID), (_SCALAR, _UNI_OK, 'valid : ' + _VALID)],
+    'escape_right': [('let i5 ← lift (k.wrapping_add 0#usize)', _UNI_OK, 'plus : lift (k.wrapping_add 1#usize) = ok j')],
+}
+
+
 def require_line_goal(name: str, output: str) -> None:
     def term(text):
         return r"(?<![\w'])" + re.escape(text) + r"(?![\w'])"
 
-    expected = PARSE_GOALS[name] if name in PARSE_GOALS else LINE_GOALS[name]
-    observed = list(disagreements(output, literals=name in PARSE_GOALS))
-    assert len(observed) == len(expected), (name, len(observed))
+    expected = (DECODE_GOALS | PARSE_GOALS | LINE_GOALS)[name]
+    observed = list(disagreements(output, literals=name not in LINE_GOALS))
+    # A secondary unused-argument notice may not hide an extra goal.
+    assert output.count('⊢') == len(observed) == len(expected), (name, len(observed))
     for (left, right, witness), (msg, context, goal, single) in zip(expected, observed, strict=True):
         assert msg == 'unsolved goals' and single and goal, name
         assert re.search(term(witness), context), (name, witness)
-        assert re.search(term(left) + '.* = .*' + term(right), goal), (name, goal[:800])
+        if name in DECODE_GOALS:
+            # The expected observation is the final reply, not a
+            # subexpression from an unrelated arm inside the loop.
+            lhs, eq, rhs = goal.rpartition(' = ')
+            assert eq and re.search(term(left), lhs) and re.search(term(right) + '$', rhs), (name, goal[:800])
+        else:
+            assert re.search(term(left) + '.* = .*' + term(right), goal), (name, goal[:800])
 
 
 def copy_crate(dst: Path) -> None:
@@ -781,7 +847,9 @@ def run_control(ctrl, target: str, work_root: Path, env: dict, aeb: Path, leanbi
         count = text.count(old)
         assert count == 1, f'control {name}: expected 1 match in {rel}, got {count}'
         fpath.write_text(text.replace(old, new, 1))
-        if ctrl in PARSE_CONTROLS:
+        if ctrl in DECODE_CONTROLS:
+            expected_change = 'Decode/Funs'
+        elif ctrl in PARSE_CONTROLS:
             expected_change = 'Parse/Funs'
         elif ctrl in LINE_CONTROLS:
             expected_change = 'Manifest/Funs'
@@ -806,7 +874,7 @@ def run_control(ctrl, target: str, work_root: Path, env: dict, aeb: Path, leanbi
             require_strict_goal(name, failure.output)
         if ctrl in serial_cases(target):
             require_serial_goal(name, target, failure.output)
-        if ctrl in LINE_CONTROLS or ctrl in PARSE_CONTROLS:
+        if ctrl in LINE_CONTROLS or ctrl in PARSE_CONTROLS or ctrl in DECODE_CONTROLS:
             require_line_goal(name, failure.output)
     else:
         raise AssertionError(f'{name}: survived in {expected_mod}')
@@ -819,7 +887,7 @@ def run_control(ctrl, target: str, work_root: Path, env: dict, aeb: Path, leanbi
         generated.add('Api/Digest')
     # The generated decision-tree proof must pass for the changed program too.
     # Changes to that proof alone can never count for a Rust fault.
-    generated.difference_update(('Manifest/FlowCheck', 'Parse/FlowCheck'))
+    generated.difference_update(('Manifest/FlowCheck', 'Parse/FlowCheck', 'Decode/Plan'))
     changed = {m for m in generated if spaced(funs(cout, m)) != spaced(funs(baseline, m))}
     assert changed == {expected_change}, f'{name}: unexpected translated changes: {changed}'
     elapsed = round(time.monotonic() - t0, 2)
@@ -837,6 +905,7 @@ def check_baseline(path: Path, target: str) -> str:
     assert info['core_delta'] == check.locked.profile_delta(path / 'dev/gen', path / 'release/gen', target)
     assert info['manifest_delta'] == check.manifest.profile_delta(path / 'dev/gen/Manifest', path / 'release/gen/Manifest')
     assert info['parser_delta'] == check.parse_line.profile_delta(path / 'dev/gen/Parse', path / 'release/gen/Parse')
+    assert info['decoder_delta'] == check.decode.profile_delta(path / 'dev/gen/Decode', path / 'release/gen/Decode')
     for prof in ('dev', 'release'):
         data = info['profiles'][prof]
         assert data['target'] == target and data['profile'] == prof
@@ -851,6 +920,14 @@ def check_baseline(path: Path, target: str) -> str:
         check.parse_line.check_record(path / prof, ROOT, data['parser'], target, prof)
         assert data['parser']['inputs'].items() <= data['inputs'].items()
         assert data['constructor'] == check.parse_line.match_library(path / prof, data['core']['package']['index'])
+        check.decode.check_record(path / prof, ROOT, data['decoder'], target, prof)
+        assert data['decoder']['inputs'].items() <= data['parser']['inputs'].items()
+        packets = (path / prof / 'packets.log').read_bytes()
+        assert data['examples']['packet_sha256'] == check.sha256(packets).hexdigest()
+        assert len(list(check.examples.escape_vectors(packets.decode()))) == 204
+        events = (path / prof / 'escapes.json').read_bytes()
+        assert data['examples']['escape_sha256'] == check.sha256(events).hexdigest()
+        assert data['examples']['escape_runs'] == len(json.loads(events)) == 10
         transcript = (path / prof / 'parse.json').read_bytes()
         wire = (path / prof / 'grammar.log').read_bytes()
         assert data['examples']['parse_sha256'] == check.sha256(transcript).hexdigest()

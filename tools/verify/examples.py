@@ -144,7 +144,7 @@ def valid_lines(text: str):
 def invalid_lines():
     """Malformed records. Check the reason for rejection too: simply
     trying to open the wrong file and failing must not pass this check.
-    The escape-language examples test the actual decoder, not a proof of it.
+    The examples exercise the compiled decoder in addition to the source proof.
     """
     h = EMPTY.hex()
     length = 'Invalid hash length'
@@ -200,6 +200,136 @@ def transcripts(binary: Path, work: Path, env: dict, files: dict, cases) -> list
     return results
 
 
+# Canonical Unix spelling. All C0 except NUL, all C1, DEL, backslash,
+# directional controls and their neighbours. Include literal escape-like
+# text and adjacent controls. Never use the fixture to choose a file name.
+POINTS = (*range(1, 33), 92, *range(126, 161), *range(0x61b, 0x61e), *range(0x200d, 0x2011),
+          *range(0x2029, 0x2030), *range(0x2065, 0x206b), 0x20ac, 0xd7ff, 0xe000, 0x1f642, 0x10fffd, 0x10ffff)
+ESCAPES = tuple(f'c{n}-{chr(n)}z' for n in POINTS) + (
+    '  ', 'a) = b  c', '\\', r'\n', r'\x1b', r'\u{06ab}', 'BLAKE3 (\\\r\n) = ', '€\\x\t\n\r')
+
+
+def escape_char(c):
+    short = {'\\': r'\\', '\r': r'\r', '\n': r'\n', '\t': r'\t'}
+    if c in short:
+        return short[c]
+    cp = ord(c)
+    if cp < 32 or cp == 127:
+        return f'\\x{cp:02x}'
+    if 128 <= cp <= 159 or cp in (0x61c, 0x200e, 0x200f) or 0x202a <= cp <= 0x202e or 0x2066 <= cp <= 0x2069:
+        return '\\u{' + format(cp, '04x') + '}'
+    return c
+
+
+def escape_vectors(text: str):
+    cases = product((False, True), enumerate(ESCAPES))
+    for line, (tag, (i, name)) in zip(text.splitlines(), cases, strict=True):
+        bsd, index, flag, cost, raw, label, data = json.loads(line)
+        for field in (raw, label, data):
+            assert isinstance(field, list) and all(type(b) is int and 0 <= b <= 255 for b in field)
+        shown = ''.join(map(escape_char, name))
+        mark = '\\' if shown != name else ''
+        h = ABC if i % 2 else EMPTY.hex()
+        fields = f'BLAKE3 ({shown}) = {h}' if tag else f'{h}  {shown}'
+        record = (mark + fields + '\n').encode()
+        assert type(index) is type(cost) is int and index == i and bsd is tag and flag is bool(mark)
+        assert bytes(raw) == name.encode() and bytes(label) == (mark + shown).encode()
+        assert bytes(data) == record and len(record) == cost == len(label) + (77 if tag else 67)
+        yield tag, name, record, bytes(label) + b': OK\n'
+
+
+def alternate_names():
+    """Other accepted spellings following a marker. Include the *whole*
+    7-bit non-NUL range; slash is only used between fixed components.
+    """
+    for cp in range(1, 128):
+        yield f'x{cp}-{chr(cp)}z', f'x{cp}-\\x{cp:02x}z'
+    for cp in (1, 9, 10, 13, 32, 92, 127, 128, 159, 0x61c, 0x20ac, 0xd7ff, 0xe000, 0x1f642, 0x10fffd, 0x10ffff):
+        for width in range(len(f'{cp:x}'), 7):
+            stem = f'u{cp}-{width}Z'
+            yield stem + chr(cp) + '!', stem + '\\u{' + format(cp, f'0{width}x') + '}!'
+    yield from [('a\\n', r'a\x5cn'), ('b\\x41', r'b\u{5c}x41'), ('c€\t\r\n', r'c\u{20ac}\t\r\n'),
+                ('d\u2069}tt', r'd\u{2069}}tt'), ('last\\\\', r'last\\\\'), ('g\rA', r'g\x0dA')]
+
+
+def bad_escapes():
+    bad = 'Invalid backslash escape'
+    for cp in range(128, 256):
+        yield f'p\\x{cp:02x}', bad
+    for s in ('p\\', 'p\\€', r'p\q', r'p\X7f', r'p\x', r'p\x9', r'p\xFf', r'p\x1B', r'p\xG0', r'p\x0g',
+              r'p\x€', r'p\x0ø', r'p\u', r'p\U{1f642}', r'p\u1', r'p\u{', r'p\u{1f642', r'p\u{}', r'p\u{0000001}',
+              r'p\u{0000000}', r'p\u{20AC}', r'p\u{d800}', r'p\u{dbff}', r'p\u{dc00}', r'p\u{dfff}', r'p\u{110000}',
+              r'p\u{ffffff}', r'p\u{{123}', r'p\u{€}', r'p\u{0€}', r'p\u{12x40}', r'p\u{12345g}', r'p\u{01}\n\u{fG}',
+              r'p\x00\!', r'p\u{fffd}\u{110000}'):
+        yield s, bad
+    for s in (r'\x00', r'\u{000000}', r'\u{0}', r'\u{fffd}\x00'):
+        yield s, 'Null character in path'
+    for s in (r'\u{fffd}', r'\u{00fffd}'):
+        yield s, 'Unicode replacement character in path'
+
+
+def escapes(binary: Path, text: str, work: Path) -> list:
+    # Three valid scalars are not portable filenames (EILSEQ on APFS).
+    # Always check the same 204 Lean wires. In the CLI use these cases
+    # with a trailing escaped NUL: the decoder must reach the post-check.
+    def portable(name):
+        return all(ord(c) not in (0x2065, 0xd7ff, 0x10ffff) for c in name)
+
+    def line(s):
+        return ('\\' + EMPTY.hex() + '  ' + s + '\n').encode()
+
+    wires = list(escape_vectors(text))
+    rows = [(tag, body, label) for tag, name, body, label in wires if portable(name)]
+    aliases = [(name, s) for name, s in alternate_names() if portable(name)]
+    other = [name for name in ESCAPES if not portable(name)] + [s for name, s in alternate_names() if not portable(name)]
+    errors = [*bad_escapes(), *((s + r'\x00', 'Null character in path') for s in other)]
+    assert (len(wires), len(rows), len(aliases), len(errors), len(other)) == (204, 198, 195, 176, 7)
+    assert len({s for s, _ in errors}) == len(errors)
+    events = []
+    with tempfile.TemporaryDirectory(dir=work) as tmp:
+        d = Path(tmp)
+
+        def put(name, content):
+            assert name and '\0' not in name and name not in ('.', '..') and ('/' not in name or name == 'x47-/z')
+            if '/' in name:
+                (d / 'x47-').mkdir()
+            with (d / name).open('xb') as f:
+                f.write(content)
+
+        def invoke(label, args, out, err=b''):
+            p = subprocess.run([binary, '--num-threads', '1', *args], cwd=d,
+                               env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C', 'HOME': tmp},
+                               stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+            assert p.returncode == int(bool(err)) and p.stdout == out and p.stderr == err, (label, p.returncode)
+            events.append([label, p.returncode, sha256(out).hexdigest(), sha256(err).hexdigest()])
+
+        def check(label, source, out, err=b''):
+            (d / 'sums').write_bytes(source)
+            invoke(label, ['--check', 'sums'], out, err)
+            invoke(label + '-quiet', ['--check', '--quiet', 'sums'], b'', err)
+
+        paths = []
+        for i, name in enumerate(ESCAPES):
+            if portable(name):
+                put(name, b'abc' if i % 2 else b'')
+                paths.append(name)
+        for tag, fmt in [(False, 'gnu'), (True, 'bsd')]:
+            source = b''.join(line for t, line, _ in rows if t is tag)
+            out = b''.join(line for t, _, line in rows if t is tag)
+            invoke('emit-' + fmt, [*(['--tag'] if tag else []), *paths], source)
+            check(fmt, source, out)
+        for name, _ in aliases:
+            put(name, b'')
+        check('aliases', b''.join(line(s) for _, s in aliases), ''.join('\\' + s + ': OK\n' for _, s in aliases).encode())
+        # Rejection must identify the right stage, not the failure to
+        # open a wrong path. Observe a subsequent good line as well.
+        err = ''.join('b3sum: ' + msg + '\n' for _, msg in errors)
+        err += f'b3sum: WARNING: {len(errors)} computed checksums did NOT match\n'
+        last = aliases[-1][1]
+        check('errors', b''.join(line(s) for s, _ in errors) + line(last), ('\\' + last + ': OK\n').encode(), err.encode())
+    return events
+
+
 def verify(run, host: str, target: str, prof: str, root: Path, w: Path, leanbin: Path, env: dict) -> dict:
     script = root / 'tools/verify/fixtures/Compare.lean'
     rows = run([leanbin / 'lean', '-DwarningAsError=true', '--run', script], cwd=w,
@@ -208,6 +338,8 @@ def verify(run, host: str, target: str, prof: str, root: Path, w: Path, leanbin:
                    cwd=w, env=env, out=w / 'equality.log', timeout=120)
     wire = run([leanbin / 'lean', '-DwarningAsError=true', '--run', script.with_name('Grammar.lean')],
                cwd=w, env=env, out=w / 'grammar.log', timeout=120)
+    packets = run([leanbin / 'lean', '-DwarningAsError=true', '--run', script.with_name('Escapes.lean')],
+                  cwd=w, env=env, out=w / 'packets.log', timeout=120)
     # A separate host build, not a Charon target directory or a binary
     # installed on the system. No build artifacts inside the checkout.
     with tempfile.TemporaryDirectory(dir=w) as cargo:
@@ -227,6 +359,11 @@ def verify(run, host: str, target: str, prof: str, root: Path, w: Path, leanbin:
         assert len(parsed) == len({row[0] for row in parsed}) == 100, 'incomplete parser checks'
         checks = json.dumps(parsed, indent=2).encode() + b'\n'
         (w / 'parse.json').write_bytes(checks)
+        events = escapes(binary, packets, w)
+        assert len(events) == len({row[0] for row in events}) == 10, 'incomplete escape checks'
+        results = json.dumps(events, indent=2).encode() + b'\n'
+        (w / 'escapes.json').write_bytes(results)
+        assert file_sha256(binary) == digest, 'host binary changed during comparisons'
         if prof == 'release' and host == target:
             binary.rename(w / 'tested-cli')
     return {'cli_sha256': digest,
@@ -234,4 +371,6 @@ def verify(run, host: str, target: str, prof: str, root: Path, w: Path, leanbin:
                          'check_rows': matches, 'check_sha256': sha256(equality.encode()).hexdigest(),
                          'record_rows': len(framed), 'record_sha256': sha256(transcript).hexdigest(),
                          'wire_sha256': sha256(wire.encode()).hexdigest(),
+                         'packet_sha256': sha256(packets.encode()).hexdigest(),
+                         'escape_runs': len(events), 'escape_sha256': sha256(results).hexdigest(),
                          'parse_rows': len(parsed), 'parse_sha256': sha256(checks).hexdigest()}}

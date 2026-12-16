@@ -19,6 +19,7 @@ import certificate
 import check
 import controls
 import core_equality
+import decode
 import examples
 import locked
 import manifest
@@ -36,7 +37,7 @@ class TestB3sumVerify(unittest.TestCase):
 
     def test_cli_matrix_rejects_drift_and_wrong_bytes(self):
         self.assertEqual({p.name for p in (VER / 'fixtures').glob('*.lean')},
-                         {'Compare.lean', 'Equal.lean', 'Grammar.lean'})
+                         {'Compare.lean', 'Equal.lean', 'Grammar.lean', 'Escapes.lean'})
         entries = [[n, size, i, j, list(examples.EMPTY) if (n, size, i, j) == (0, 32, 0, 0) else []]
                    for n, size in examples.SIZES for i in range(3) for j in range(4)]
         lines = [json.dumps(row) for row in entries]
@@ -123,6 +124,58 @@ class TestB3sumVerify(unittest.TestCase):
                 with self.assertRaisesRegex(AssertionError, 'cr-cr-lf'):
                     examples.transcripts(Path('b3sum'), Path(tmp), {}, {}, [('cr-cr-lf', data, out, err)])
 
+    def test_escaped_bytes_and_aliases(self):
+        # Effects that would be invisible in an ordinary line-oriented diff.
+        self.assertEqual(''.join(map(examples.escape_char, '\r\n\t\\\x1f\x7f\x80\u200f\u2069🦊')),
+                         r'\r\n\t\\\x1f\x7f\u{0080}\u{200f}\u{2069}🦊')
+        self.assertEqual(examples.escape_char('\u206a'), '\u206a')
+        self.assertEqual(len(set(examples.ESCAPES)), 102)
+        names = dict(examples.alternate_names())
+        self.assertEqual(len(names), 199)
+        self.assertEqual(names['a\\n'], r'a\x5cn')
+        self.assertEqual(names['x47-/z'], r'x47-\x2fz')
+        self.assertEqual(names['u8364-6Z€!'], r'u8364-6Z\u{0020ac}!')
+        errors = dict(examples.bad_escapes())
+        self.assertEqual(len(errors), 169)
+        for cp in range(256):
+            digits = bytes([cp]).hex()
+            if cp == 0:
+                self.assertIn('Null character', errors[r'\x00'])
+            elif cp < 128:
+                self.assertEqual(names[f'x{cp}-{chr(cp)}z'], f'x{cp}-\\x{digits}z')
+            else:
+                self.assertEqual(errors[r'p\x' + digits], 'Invalid backslash escape')
+        for wire in (r'p\u{0000001}', r'p\x0ø', r'p\u{110000}', r'p\u{dfff}', r'p\x00\!'):
+            self.assertEqual(errors[wire], 'Invalid backslash escape')
+
+    def test_escape_matrix_rejects_wrong_marker_label_length_and_digest(self):
+        fixtures = []
+        for tag in (False, True):
+            for i, name in enumerate(('a', '\n')):
+                raw = name.encode()
+                shown, marker = (b'\\n', b'\\') if i else (b'a', b'')
+                digest = (examples.ABC if i else examples.EMPTY.hex()).encode()
+                label = marker + shown
+                packet = marker + (b'BLAKE3 (' + shown + b') = ' + digest if tag else digest + b'  ' + shown) + b'\n'
+                fixtures.append([tag, i, bool(marker), len(packet), list(raw), list(label), list(packet)])
+        def run_case(rows):
+            return list(examples.escape_vectors('\n'.join(map(json.dumps, rows))))
+        with patch.object(examples, 'ESCAPES', ('a', '\n')):
+            self.assertEqual([r[-1] for r in run_case(fixtures)], [b'a: OK\n', b'\\\\n: OK\n'] * 2)
+            for bad in (fixtures[1:], fixtures[::-1], fixtures + fixtures[:1]):
+                with self.assertRaises((AssertionError, ValueError)):
+                    run_case(bad)
+            for i, value in enumerate([0, True, False, 69, [13], [92, 110], fixtures[0][-1]]):
+                rows = [f.copy() for f in fixtures]
+                rows[1][i] = value
+                with self.subTest(field=i), self.assertRaises(AssertionError):
+                    run_case(rows)
+            for bad in (True, 1.0, -1, 256):
+                rows = [f.copy() for f in fixtures]
+                rows[0][-1] = [bad] + fixtures[0][-1][1:]
+                with self.assertRaises(AssertionError):
+                    run_case(rows)
+
     def test_record_checks_gate_cli_retention(self):
         payload = b'one host build'
         def build(cmd, *, cwd, env, out, timeout):
@@ -139,7 +192,8 @@ class TestB3sumVerify(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp, patch.object(examples, 'compare', return_value=120) as output, \
              patch.object(examples, 'checkfile', return_value=263) as digest, \
-             patch.object(examples, 'records') as lines, patch.object(examples, 'grammar') as names:
+             patch.object(examples, 'records') as lines, patch.object(examples, 'grammar') as names, \
+             patch.object(examples, 'escapes') as escapes:
             work = Path(tmp)
             args = (build, 'host', 'host', 'release', ROOT, work, Path('/tools'), {})
             lines.side_effect = AssertionError('record mismatch')
@@ -164,7 +218,24 @@ class TestB3sumVerify(unittest.TestCase):
                     examples.verify(*args)
                 self.assertFalse((work / 'tested-cli').exists())
             names.return_value = [[n] for n in range(100)]
+            for partial in ([[n] for n in range(9)], [['same']] * 10):
+                escapes.return_value = partial
+                with self.assertRaisesRegex(AssertionError, 'incomplete escape'):
+                    examples.verify(*args)
+                self.assertFalse((work / 'tested-cli').exists())
+            events = [[n] for n in range(10)]
+            def changed(binary, *_):
+                binary.write_bytes(payload + b'!')
+                return events
+            escapes.side_effect = changed
+            with self.assertRaisesRegex(AssertionError, 'binary changed'):
+                examples.verify(*args)
+            self.assertFalse((work / 'tested-cli').exists())
+            escapes.side_effect = None
+            escapes.return_value = events
             report = examples.verify(*args)
+            self.assertEqual(lines.call_args.args[0], escapes.call_args.args[0])
+            self.assertEqual(report['examples']['escape_sha256'], sha256((work / 'escapes.json').read_bytes()).hexdigest())
             self.assertEqual(lines.call_args.args[0], names.call_args.args[0])
             self.assertEqual(report['examples']['parse_sha256'], sha256((work / 'parse.json').read_bytes()).hexdigest())
             self.assertEqual(lines.call_args.args[0], output.call_args.args[0])
@@ -344,7 +415,9 @@ class TestB3sumVerify(unittest.TestCase):
         printed = re.findall(r'^#print axioms (\S+)$', text, flags=re.M)
         self.assertEqual(tuple(printed), check.CLAIMS)
         self.assertEqual(len(set(check.CLAIMS)), len(check.CLAIMS))
-        self.assertEqual(len(printed), 250)
+        self.assertEqual(len(printed), 317)
+        self.assertEqual(len(decode.CLAIMS), 67)
+        self.assertEqual(len(decode.DEFINITIONS), 52)
         self.assertEqual(len(parse_line.CLAIMS), 48)
         self.assertEqual(len(parse_line.DEFINITIONS), 62)
         self.assertEqual(len(manifest.CLAIMS), 26)
@@ -376,12 +449,12 @@ class TestB3sumVerify(unittest.TestCase):
             linux = arch + '-unknown-linux-gnu'
             mac = arch + '-apple-darwin'
             self.assertEqual(check.claims_for(mac), check.CLAIMS)
-            self.assertEqual(len(set(check.claims_for(linux))), 258)
+            self.assertEqual(len(set(check.claims_for(linux))), 325)
             self.assertIn('B3sumVerify.Packet.exact_reads', check.claims_for(mac))
             self.assertIn('B3sumVerify.Cache.eof', check.claims_for(linux))
             self.assertNotIn('B3sumVerify.Cache.eof', check.claims_for(mac))
-            self.assertEqual(len(set(check.defs_for(linux))), 242)
-            self.assertEqual(len(set(check.defs_for(mac))), 237)
+            self.assertEqual(len(set(check.defs_for(linux))), 294)
+            self.assertEqual(len(set(check.defs_for(mac))), 289)
             self.assertIn('b3sum_api.file_end.cached_then_plain_loop.body', check.defs_for(linux))
             self.assertIn('b3sum_api.fill_loop.body', check.defs_for(mac))
             self.assertIn('b3sum_api.file_end.finish_positioned_hash', check.defs_for(mac))
@@ -393,11 +466,12 @@ class TestB3sumVerify(unittest.TestCase):
         files = {p for p in VER.rglob('*.lean') if p.parent not in (VER / 'spec', VER / 'fixtures')}
         expected = {VER / 'B3sum' / f'{key}External.lean' for key in ('Types', 'Funs')}
         generated = {'Api/Types', 'Api/Funs', 'Api/Digest', 'Pool/Types', 'Pool/Funs',
-                     'Manifest/FlowCheck', 'Manifest/Types', 'Manifest/Funs', 'Parse/FlowCheck', 'Parse/Types', 'Parse/Funs'}
+                     'Manifest/FlowCheck', 'Manifest/Types', 'Manifest/Funs', 'Parse/FlowCheck', 'Parse/Types', 'Parse/Funs',
+                     'Decode/Plan', 'Decode/Types', 'Decode/Funs'}
         for target in ('aarch64-apple-darwin', 'x86_64-unknown-linux-gnu'):
             modules, deps = check.plan(target)
             self.assertEqual(deps, {'B3sum/Funs', 'Api/Funs', 'Pool/Funs', 'Manifest/FlowCheck', 'Manifest/Funs',
-                                    'Parse/FlowCheck', 'Parse/Funs'})
+                                    'Parse/FlowCheck', 'Parse/Funs', 'Decode/Plan', 'Decode/Funs'})
             ready = {'Aeneas', 'Blake3', 'B3sum/Funs'}
             built = dict.fromkeys(x for group in check.GENERATED[1:] for x in group)
             for name in ('Checked', *built, *modules):
@@ -491,6 +565,166 @@ class TestB3sumVerify(unittest.TestCase):
             cases = [c for c in controls.cases_for(target) if c[4].startswith('Parse/')]
             self.assertGreaterEqual(len(cases), 10)
             self.assertEqual({c[-1] for c in cases}, {'dev', 'release'})
+
+    def test_both_loops_and_all_error_callbacks_reach_the_joint_comparison(self):
+        self.assertEqual(decode.ROOTS, ('crate::check::unescape',))
+        self.assertEqual(decode.ROOTS, parse_line.CUTS)
+        self.assertTrue(set(decode.ROOTS).isdisjoint(check.OPAQUE))
+        self.assertEqual(len(set(certificate.DECODE_BODIES)), 12)
+        self.assertEqual(sum('.closure' in n for n in certificate.DECODE_BODIES), 6)
+        for root in (certificate.DECODE, certificate.LINKED, certificate.COMPARED):
+            self.assertTrue(set(certificate.DECODE_BODIES) <= set(certificate.EXECUTION[root]) | {root})
+        for item in (certificate.LINE, 'parse_api.Decoder.decode', certificate.PARSE, certificate.LINKED,
+                     'actual_api.tree.hash', 'actual_api.ct.eq_32', 'decode_api.core.char.methods.Char.from_u32'):
+            self.assertIn(item, certificate.EXECUTION[certificate.COMPARED])
+        for item in ('b3sum_api.libc.unix.write', 'B3sumVerify.Escape.issue', 'B3sumVerify.Escape.recheck',
+                     certificate.DECODE, certificate.PARSE, certificate.COMPARED, certificate.LINE, 'Blake3.blake3'):
+            self.assertIn(item, certificate.PATHS['B3sumVerify.Escape.transfer'])
+        for mod in decode.PROOFS:
+            for arch in ('x86_64-unknown-linux-gnu', 'aarch64-apple-darwin'):
+                self.assertTrue({'Parse/FlowCheck', 'Parse/Funs', 'Api/Funs', 'Decode/Plan', 'Decode/Funs'}
+                                <= check.plan(arch, mod)[1])
+        self.assertIn('DecodeFlow.Code.expand', certificate.PATHS['DecodeFlow.checked'])
+
+    def test_decoder_keeps_control_characters_and_the_rust_shift_count(self):
+        raw = "let o ← core.str.Str.find Char.Insts.CoreStrPatternPattern path '\\'\n"
+        for i, (code, value) in enumerate(zip('nrt\\', '\n\r\t\\', strict=True)):
+            raw += ' ' * (6+2*i) + f"if c = '{code}'\n"
+            raw += ' ' * (6+2*i) + 'then\n'
+            raw += ' ' * (8+2*i) + f"let unescaped2 ← alloc.string.String.push unescaped1 '{value}'\n"
+        for n in (4, 3):
+            dev = raw + f'let i ← cp <<< {n}#i32\n'
+            rel = raw + f'let i ← lift (Std.U32.wrapping_shl cp {n}#i32)\n'
+            expected = raw.replace("'\\'", '(Char.ofNat 92)').replace("'\r'", '(Char.ofNat 13)')
+            expected = expected.replace("'\n'", '(Char.ofNat 10)').replace("'\t'", '(Char.ofNat 9)')
+            self.assertEqual(decode.bind(dev, 'dev', n), expected + dev[len(raw):])
+            cast = f'(IScalar.hcast .U32 {n}#i32)'
+            self.assertEqual(decode.bind(rel, 'release', n), expected + rel[len(raw):].replace(f'{n}#i32', cast))
+            for wrong in (dev, rel + rel, rel.replace('\r', '\n'), rel.replace('\r', '\t'), rel.replace('i32', 'u32'),
+                          rel.replace('path ', 'rest '), rel.replace('push ', 'push_str '), rel.replace('cp ', 'n '),
+                          rel.replace("'r'", "'n'"), rel.replace('c =', 'd ='), rel.replace('i32', 'i64'), rel + '\r'):
+                with self.assertRaises(AssertionError):
+                    decode.bind(wrong, 'release', n)
+            with self.assertRaises(AssertionError):
+                decode.bind(rel, 'release', n+1)
+
+    def test_decoder_call_must_match_the_transparent_body_and_both_loops(self):
+        def method(lean, path, line, key):
+            return dict(lean_name=lean, rust_name='b3sum::check::' + path, def_id=key,
+                        source=dict(file='src/check.rs', begin_line=line, end_line=line+1),
+                        lean_file='Funs.lean', is_local=True, is_opaque=False)
+
+        symbols = certificate.DECODE_BODIES
+        entry = method('decode_api.check.unescape', 'unescape', 28, 12)
+        byte = method('decode_api.check.hex_half_byte', 'hex_half_byte', 10, 43)
+        local = [byte]
+        for i in reversed(range(6)):
+            tag = '{closure' + ('#' + str(i) if i else '') + '}'
+            path = 'unescape::{impl core::ops::function::FnOnce for b3sum::check::unescape::' + tag + '}::call_once'
+            local.append(method(symbols[6-i], path, 50+i, 70+i))
+        for i, name in enumerate(symbols[7:11]):
+            loop = dict(id=1-i//2, pos=[0]*(2-i//2), is_body=i%2 == 0)
+            local.append(dict(entry, lean_name=name, loop=loop, parent_lean_name=entry['lean_name']))
+        local.append(entry)
+        meta = dict(crate='b3sum', charon_version=check.CHARON, aeneas_version=check.AENEAS,
+                    functions=local, globals=[])
+        caller = dict(functions=[dict(entry, lean_name='check.unescape', is_opaque=True,
+                                      lean_file='FunsExternal_Template.lean'),
+                                 dict(byte, lean_name='parse_api.check.hex_half_byte')])
+        self.assertEqual(tuple(decode.methods(meta, caller)), symbols)
+        for original, wrong in [(entry, dict(is_opaque=True)), (local[1], dict(rust_name=entry['rust_name'])),
+                                (local[4], dict(is_local=False)), (local[8], dict(def_id=43)),
+                                (local[7], dict(loop=local[10]['loop'])), (local[9], dict(lean_file='Stub.lean')),
+                                (caller['functions'][0], dict(source=byte['source'])),
+                                (caller['functions'][1], dict(is_opaque=True))]:
+            with self.subTest(change=wrong), patch.dict(original, wrong), self.assertRaises(AssertionError):
+                decode.methods(meta, caller)
+
+    def test_decoder_delta_requires_actual_operands_and_error_type(self):
+        ty = ('inductive err.Error where\n| Io : core.io.error.Error → err.Error\n'
+              '| Msg : String → err.Error\n\n')
+        src = '@[discriminant isize]\n' + ty
+        self.assertIn('abbrev err.Error.Msg := parse_api.err.Error.Msg', decode.types(src, ty))
+        for a, b in [(src * 2, ty), (src, ty + ty), (src, ty.replace('String', 'Char')),
+                     (src.replace('Io', 'IO'), ty), (src.replace('Msg', 'Ok'), ty)]:
+            with self.assertRaises(AssertionError):
+                decode.types(a, b)
+        dev = ('b - 48#u8\n' + 'b - 97#u8\ni + 10#u8\n' * 2 + 'cp <<< 4#i32\ni1 - 1#usize\ni + 1#usize\n'
+               '16#u8 * val\ni7 + val1\nlet i5 ← val1 + 1#usize')
+        rel = ('lift (Std.U8.wrapping_sub b 48#u8)\n' +
+               'lift (Std.U8.wrapping_sub b 97#u8)\nlift (Std.U8.wrapping_add i 10#u8)\n' * 2 +
+               'lift (Std.U32.wrapping_shl cp (IScalar.hcast .U32 4#i32))\nlift (Std.Usize.wrapping_sub i1 1#usize)\n'
+               'lift (Std.Usize.wrapping_add i 1#usize)\nlift (Std.U8.wrapping_mul 16#u8 val)\n'
+               'lift (Std.U8.wrapping_add i7 val1)\nlet i5 ←\n' + ' ' * 30 + 'lift (Std.Usize.wrapping_add val1 1#usize)')
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b = Path(tmp) / 'a', Path(tmp) / 'b'
+            for path, text in [(a, dev), (b, rel)]:
+                path.mkdir()
+                (path / 'Funs.lean').write_text(text)
+                (path / 'Types.lean').write_text(src)
+            self.assertEqual(decode.profile_delta(a, b), {'release_wraps': 11})
+            for old, new in [('4#i32', '3#i32'), ('IScalar.hcast .U32', 'IScalar.hcast .U64'),
+                             ('i7 val1', 'val1 i7'), ('_add val1', '_sub val1'), ('i 1#usize', 'i 2#usize'),
+                             ('_shl cp', '_shr cp'), ('16#u8', '15#u8'), ('let i5', 'let  i5')]:
+                (b / 'Funs.lean').write_text(rel.replace(old, new))
+                with self.subTest(old=old), self.assertRaises(AssertionError):
+                    decode.profile_delta(a, b)
+
+    def test_decoder_inner_exit_keeps_the_complete_invalid_scalar_cleanup(self):
+        # Digit failure and invalid scalar leave by different routes. In
+        # particular, an invalid scalar must still end the nine locals
+        # between the inner and outer loops, not jump straight to return.
+        d = decode.lower
+        from types import SimpleNamespace
+        tmp = SimpleNamespace(k=91, ret='ret', pack=[{'Assign': 'none'}, {'Assign': 'some'}],
+                              restore={'Assign': 'recover'}, select={'scrutinee': 'tag'})
+        def fixture():
+            labels = iter(range(200))
+            def step(kind):
+                return dict(id=next(labels), span=1, comments_before=[], kind=kind)
+            def switch(*arms):
+                return step({'Switch': {'branches': [dict(statements=a) for a in arms]}})
+            def ends():
+                return [step({'StorageDead': k}) for k in range(4)]
+            failed = [step({'Call': {'dest': tmp.ret}}), *ends(), step({'Break': 0})]
+            more = [switch([], failed), step({'Continue': 0})]
+            stop = [*ends(), switch([], [step({'Assign': 'bad'}), step({'Break': 0})]), step({'Continue': 1})]
+            return [step({'Loop': dict(statements=[switch(stop, more)])}),
+                    *(step({'StorageDead': k}) for k in range(20, 29)), step({'Break': 0})]
+
+        for change in ('none', 'omit', 'swap', 'continue', 'label', 'move', 'forget', 'wrong-tag'):
+            seq = fixture()
+            before = d.encode(seq)
+            d.carry(seq, tmp, d.Fresh(seq))
+            done, failed = d.arms(seq[-1])
+            bad = d.scalar_error(done)
+            self.assertEqual([s['kind'] for s in bad[-10:-1]], [{'StorageDead': k} for k in range(20, 29)])
+            self.assertEqual(done[-1]['kind'], {'Continue': 0})
+            self.assertEqual(failed[0]['kind'], tmp.restore)
+            if change == 'none':
+                d.distinct(seq)
+                d.uncarry(seq, tmp)
+                self.assertEqual(d.encode(seq), before)
+                continue
+            if change == 'omit':
+                del bad[-10:-1]
+            elif change == 'swap':
+                bad[-2], bad[-3] = bad[-3], bad[-2]
+            elif change == 'continue':
+                done[-1]['kind'] = {'Continue': 1}
+            elif change == 'label':
+                bad[-3]['id'] = failed[0]['id']
+            elif change == 'move':
+                failed[0]['kind'] = {'Assign': 'wrong destination'}
+            elif change == 'forget':
+                failed[1]['kind'] = {'StorageDead': 0}
+            else:
+                d.inner_parts(seq)[-1][-2]['kind'] = tmp.pack[0]
+            with self.subTest(change=change), self.assertRaises(AssertionError):
+                d.distinct(seq)
+                d.uncarry(seq, tmp)
+        with self.assertRaises(AssertionError):
+            d.load(b'{"id":0,"id":1}')
 
     def test_parser_keeps_char_arguments_distinct(self):
         calls = [('contains', 'utf8_path', '\0'), ('contains', 'utf8_path', '@'),
@@ -707,7 +941,8 @@ class TestB3sumVerify(unittest.TestCase):
         names = set()
         modules = set()
         profiles = set()
-        self.assertEqual(len(controls.cases_for('aarch64-apple-darwin')), 104)
+        self.assertEqual(len(controls.cases_for('aarch64-apple-darwin')), 115)
+        self.assertEqual(len(controls.DECODE_CONTROLS), 11)
         self.assertEqual(len(controls.LINE_CONTROLS), 12)
         self.assertEqual(len(controls.PARSE_CONTROLS), 13)
         for name, rel, old, new, mod, prof in controls.cases_for('x86_64-unknown-linux-gnu'):
@@ -731,9 +966,10 @@ class TestB3sumVerify(unittest.TestCase):
                                    'Hex', 'Writes', 'Stdout', 'Layout', 'Printer', 'Schedule', 'Join',
                                    'Compare', 'Parent', 'Walk/Hash', 'Platform', 'Key', 'Modes',
                                    'Manifest/Scan', 'Manifest/Step', 'Manifest/Record', 'Parse/Boundary',
-                                   'Parse/Response', 'Parse/Construct', 'Parse/Step'})
+                                   'Parse/Response', 'Parse/Construct', 'Parse/Step', 'Decode/Advance',
+                                   'Decode/Lead', 'Decode/Short', 'Decode/Hex', 'Decode/Unicode'})
         self.assertEqual(profiles, {'dev', 'release'})
-        self.assertEqual(len(names), 108)
+        self.assertEqual(len(names), 119)
 
     def test_profile_drift_preserves_operands(self):
         dev = ('let i ← n + 1#usize\n' * 30 + 'let len1 ← len - i2\n'
@@ -1052,6 +1288,32 @@ class TestB3sumVerify(unittest.TestCase):
             with self.subTest(forbidden=forbidden), self.assertRaises(AssertionError):
                 certificate.require_paths(*graph, paths, execution=True)
 
+    def test_decoder_and_comparison_must_not_execute_the_specification(self):
+        # The forbidden branch is reached *after* the required call. A
+        # proof may use the grammar but cannot supply an execution edge.
+        dec = 'decode_api.check.unescape'
+        ns = 'B3sumVerify.Escape.'
+        for root in (dec, ns + 'linked', ns + 'Compared'):
+            names = {0: '', 1: root, 2: 'decode_api.check.unescape_loop0', 3: 'parse_api.splitFirst'}
+            decl = {root: 'def', names[2]: 'def'}
+            paths = {root: (names[2],)}
+            graph = names, decl, {root: (0, -1)}, [-5, -4, -1]
+            self.assertEqual(certificate.require_paths(*graph, paths, execution=True), 1)
+            decl[names[2]] = 'thm'
+            with self.assertRaisesRegex(AssertionError, 'missing'):
+                certificate.require_paths(*graph, paths, execution=True)
+            decl[names[2]] = 'def'
+            for forbidden in ('Reads', 'Record', 'Token', 'Name', 'number', 'spelling', 'render', 'packet'):
+                names[3] = ns + forbidden
+                self.assertEqual(certificate.require_paths(*graph, paths), 1)
+                with self.subTest(root=root, symbol=names[3]), self.assertRaises(AssertionError):
+                    certificate.require_paths(*graph, paths, execution=True)
+            for forbidden in ('B3sumVerify.Line.frame', 'B3sumVerify.Parse.names', 'B3sumVerify.encodeHex',
+                              'B3sumVerify.Layout.record', 'DecodeFlow.original', 'Blake3.blake3', 'Serial.reference'):
+                names[3] = forbidden
+                with self.subTest(root=root, symbol=names[3]), self.assertRaises(AssertionError):
+                    certificate.require_paths(*graph, paths, execution=True)
+
     def test_single_entry_check_must_not_consult_the_manifest_oracle(self):
         p = 'B3sumVerify.Parse.Passed'
         names = {0: '', 1: p, 2: 'body', 3: 'B3sumVerify.Line.standard'}
@@ -1146,8 +1408,10 @@ class TestB3sumVerify(unittest.TestCase):
         self.assertEqual(sum(map(len, controls.LINE_GOALS.values())), 20)
         self.assertEqual({x[0] for x in controls.PARSE_CONTROLS}, set(controls.PARSE_GOALS))
         self.assertEqual(sum(map(len, controls.PARSE_GOALS.values())), 17)
-        goals = controls.LINE_GOALS | controls.PARSE_GOALS
-        for name, _, _, _, target, _ in (*controls.LINE_CONTROLS, *controls.PARSE_CONTROLS):
+        self.assertEqual({x[0] for x in controls.DECODE_CONTROLS}, set(controls.DECODE_GOALS))
+        self.assertEqual(sum(map(len, controls.DECODE_GOALS.values())), 18)
+        goals = controls.LINE_GOALS | controls.PARSE_GOALS | controls.DECODE_GOALS
+        for name, _, _, _, target, _ in (*controls.LINE_CONTROLS, *controls.PARSE_CONTROLS, *controls.DECODE_CONTROLS):
             line = f'/{target}.lean:4:1: error: unsolved goals\n'
             examples = [line + f'{witness}\n⊢ {x} =\n  {y}\n' for x, y, witness in goals[name]]
             evidence = ''.join(examples)
@@ -1156,6 +1420,16 @@ class TestB3sumVerify(unittest.TestCase):
             if name == 'parse_gnu':
                 with self.assertRaises(AssertionError):
                     controls.require_line_goal(name, evidence.replace('"  "', '" "'))
+            lint = f'/{target}.lean:4:5: error: This simp argument is unused:\n  hint\n'
+            controls.require_line_goal(name, evidence + lint)
+            with self.assertRaises(AssertionError):
+                controls.require_line_goal(name, evidence + lint + '⊢ unrelated goal\n')
+            if name in controls.DECODE_GOALS:
+                # Both values in the same goal but on the wrong side,
+                # or in an intermediate branch rather than the result.
+                for drift in (' = stale', ' then stale'):
+                    with self.assertRaises(AssertionError):
+                        controls.require_line_goal(name, evidence.rstrip() + drift + '\n')
             for i, (left, right, ctx) in enumerate(goals[name]):
                 for wrong in ['', line + f'{ctx}\n⊢ {right} = {left}', line + f'{ctx}\n⊢ {left}\n⊢ {right}',
                               line + f'{ctx}\n⊢ {left}\ncase other\n⊢ {right}', line + f'⊢ {left} = {right}',

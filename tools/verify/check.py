@@ -1,5 +1,5 @@
 """Extract unmodified b3sum with Charon and Aeneas, check the C2SP, output,
-XOF, input, framing, parser, verdict, ordering and Bao proofs, and replay the exported
+XOF, input, framing, parser, escape, verdict, ordering and Bao proofs, and replay the exported
 certificate with leanchecker and leanchecker-paranoid in both Cargo profiles.
 
 Run from the repository root:
@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 VER = ROOT / 'tools' / 'verify'
 sys.path.insert(0, str(VER))
 import certificate
+import decode
 import examples
 import locked
 import manifest
@@ -98,9 +99,10 @@ MODULES = ('Contract', 'Dispatch', 'Verdict', 'Hex', 'Layout', 'Output', 'Check'
            'Window', 'Emission', 'Buffered', 'Packet', 'ReadTrace', 'Fill', 'ReadBack',
            'Capped', 'Promote', 'FileResult', 'Writes', 'WriteTrace', 'Stdout', 'Printer',
            'Receipt', 'Drain', 'Delivery', 'FileOutput', *locked.PROOFS, *manifest.PROOFS,
-           *parse_line.PROOFS, 'Claims')
+           *parse_line.PROOFS, *decode.PROOFS, 'Claims')
 APP = ('B3sum/TypesExternal', 'B3sum/Types', 'B3sum/FunsExternal', 'B3sum/Funs')
-GENERATED = (APP, locked.API, locked.POOL, manifest.FLOW, manifest.API, parse_line.FLOW, parse_line.API)
+GENERATED = (APP, locked.API, locked.POOL, manifest.FLOW, manifest.API, parse_line.FLOW, parse_line.API,
+             decode.FLOW, decode.API)
 LINUX_MODULES = ('LinuxRead', 'LinuxEof', 'LinuxClaims')
 
 CLAIMS = (
@@ -234,7 +236,7 @@ CLAIMS = (
     'B3sumVerify.Delivery.hash_to_stdout',
     'B3sumVerify.Input.printed',
     'B3sumVerify.Input.printable',
-    *locked.CLAIMS, *manifest.CLAIMS, *parse_line.CLAIMS,
+    *locked.CLAIMS, *manifest.CLAIMS, *parse_line.CLAIMS, *decode.CLAIMS,
 )
 LINUX_CLAIMS = (
     'B3sumVerify.Cache.full',
@@ -338,7 +340,7 @@ DEFINITIONS = (
     'B3sumVerify.Delivery.Receipt',
     'B3sumVerify.Delivery.Settles',
     'B3sumVerify.Delivery.emit',
-    *locked.DEFINITIONS, *manifest.DEFINITIONS, *parse_line.DEFINITIONS,
+    *locked.DEFINITIONS, *manifest.DEFINITIONS, *parse_line.DEFINITIONS, *decode.DEFINITIONS,
 )
 LINUX_DEFINITIONS = (
     'b3sum_api.file_end.cached_then_plain',
@@ -350,6 +352,68 @@ LINUX_DEFINITIONS = (
 
 SIGNATURES = """import Claims
 open Aeneas Aeneas.Std Result b3sum_api B3sumVerify
+
+#check (DecodeFlow.checked : DecodeFlow.Preserved DecodeFlow.original DecodeFlow.adapted)
+#check (Escape.shift : ∀ cp : U32, cp.val < 16^5 →
+    ∃ z : U32, (cp <<< 4#i32 = ok z ∧ Std.lift (U32.wrapping_shl cp (IScalar.hcast .U32 4#i32)) = ok z) ∧
+      z.val = 16 * cp.val)
+#check (Escape.success : ∀ s t : String, Escape.Fits s → (decode_api.check.unescape s = ok (.Ok t) ↔ Escape.Reads s t))
+#check (Escape.failure : ∀ s : String, Escape.Fits s →
+    (decode_api.check.unescape s = ok (.Err (.Msg "Invalid backslash escape")) ↔ ¬ ∃ t, Escape.Reads s t))
+#check (Escape.bounded : ∀ {s t}, Escape.Reads s t → t.utf8ByteSize ≤ s.utf8ByteSize)
+#check (Escape.entry : ∀ (line : String) (r : Parse.Entry), Escape.Fits line →
+    (@parse_api.check.parse_check_line ⟨decode_api.check.unescape⟩ line = ok (.Ok r) ↔ Escape.Record line r))
+#check (Escape.label : ∀ (line : String) (r : Parse.Entry), Escape.Fits line →
+    @parse_api.check.parse_check_line Escape.linked line = ok (.Ok r) →
+    ∃ marked bsd s cr lf, ∃ sl : Str, Escape.Name marked s r ∧
+      line = Parse.wire marked bsd r.expected_hash s ++ Parse.ending cr lf ∧
+      r.file_path.utf8ByteSize ≤ s.utf8ByteSize ∧ Parse.printable (Parse.lead marked ++ s) ∧
+      check.ParsedCheckLine.display_str (Parse.application r) = ok sl ∧
+      sl.val.map byte = Escape.raw (Parse.lead marked ++ s))
+#check (Escape.quiet : ∀ [m : actual_api.Machine] [pool_api.Replies] [FileCalls]
+    [manifest_api.Services] {R : Type} {d : Line.Reader R} {unread : R → List U8},
+    Line.Faithful d unread → Line.Ready d → ∀ start initial r (sl : Str) other,
+    Serial.Lower m → ∀ mode, Locked.Fits mode → ∀ x : S U8, pool_api.use_pool_for x.len = ok false →
+    ∀ a : Args, a.command = .Check true → ∀ o last rest,
+    (∃ next out, Escape.Compared d start next initial out r sl other mode x a o last ∧ unread next = rest) ↔
+    let xs := Line.frame (unread start)
+    rest = Line.suffix (unread start) ∧ xs.length ≤ 1048576 ∧ xs ≠ [] ∧
+    (∃ line : String, line.toUTF8 = manifest_api.encoded xs ∧ Escape.Record line r) ∧
+    sl.val.map byte = (r.escaped_display.getD r.file_path).toUTF8.data.toList ∧
+    r.expected_hash.val.map byte = c2spDigest mode x.val ∧
+    (∃ z, other.escape_terminal_text sl false = ok z) ∧ last = o)
+#check (Escape.inverse : ∀ s : String, Escape.Reads (Escape.text s) s)
+#check (Escape.distinct : ∀ {a b : String}, Escape.Fits (Escape.text a) → Escape.Fits (Escape.text b) →
+    Escape.shownText a = Escape.shownText b → a = b)
+#check (Escape.parseOutput : ∀ (bsd : Bool) (s : String) (h : Parse.Digest), Parse.valid s → s ≠ "" →
+    Escape.Fits (Escape.text s) → @parse_api.check.parse_check_line Escape.linked (Escape.outputLine bsd s h) =
+      ok (.Ok (Escape.original s h)))
+#check (Escape.boundary : ∀ (bsd : Bool) (s : String) (h : Parse.Digest), Parse.valid s → ∀ tail,
+    Line.frame (Escape.packet bsd s h ++ tail) = Escape.packet bsd s h ∧ Line.suffix (Escape.packet bsd s h ++ tail) = tail)
+#check (Escape.recheck : ∀ [m : actual_api.Machine] [pool_api.Replies] [FileCalls] [manifest_api.Services]
+    {R : Type} {d : Line.Reader R} {unread : R → List U8}, Line.Faithful d unread → Line.Ready d →
+    ∀ start initial bsd (s : String) h, Parse.valid s → s ≠ "" → ∀ tail, unread start = Escape.packet bsd s h ++ tail →
+    ∀ r (sl : Str) other, Serial.Lower m → ∀ mode, Locked.Fits mode → ∀ x : S U8, pool_api.use_pool_for x.len = ok false →
+    ∀ a : Args, a.command = .Check true → ∀ o last rest,
+    (∃ next out, Escape.Compared d start next initial out r sl other mode x a o last ∧ unread next = rest) ↔
+      rest = tail ∧ Escape.cost bsd s ≤ 1048576 ∧ r = Escape.original s h ∧ sl.val.map byte = Escape.raw (Escape.shownText s) ∧
+      h.val.map byte = c2spDigest mode x.val ∧ (∃ z, other.escape_terminal_text sl false = ok z) ∧ last = o)
+#check (Escape.transfer : ∀ [m : actual_api.Machine] [pool_api.Replies] [FileCalls] (sender : B3sumRuntime),
+    Serial.Lower m → ∀ mode, Locked.Fits mode → ∀ x : S U8, pool_api.use_pool_for x.len = ok false →
+    ∀ (a : Args) bsd (s : String) (v : Layout.Name), Parse.valid s → s ≠ "" →
+    a.command = .Hash 32#u64 0#u64 (Escape.format bsd) → @Layout.Visible sender s v →
+    v.escaped = Escape.marker s → v.text.val.map byte = Escape.raw (Escape.text s) →
+    ∀ o : output.OutBuf, o.poisoned = false → o.buf.val.length ≤ 32768 →
+    32768 + Escape.cost bsd s ≤ UScalar.max .Usize →
+    ∃ h, Locked.run sender mode x = ok h ∧ h.val.map byte = c2spDigest mode x.val ∧
+      Delivery.Settles o ((Escape.packet bsd s h).map byte) (Locked.printRun sender mode x s a o) ∧
+      ∀ [client : actual_api.Machine] [pool_api.Replies] [FileCalls] [manifest_api.Services]
+        {R : Type} {d : Line.Reader R} {view : R → List U8}, Line.Faithful d view → Line.Ready d →
+      ∀ r initial tail, view r = Escape.packet bsd s h ++ tail → ∀ receiver : B3sumRuntime, Serial.Lower client →
+      (∀ sl : Str, sl.val.map byte = Escape.raw (Escape.shownText s) → ∃ z, receiver.escape_terminal_text sl false = ok z) →
+      ∀ y : S U8, pool_api.use_pool_for y.len = ok false → ∀ q : Args, q.command = .Check true →
+      ∀ b, (∃ next out e sl last, Escape.Compared d r next initial out e sl receiver mode y q b last) ↔
+        Escape.cost bsd s ≤ 1048576 ∧ c2spDigest mode x.val = c2spDigest mode y.val)
 
 #check (ParseFlow.checked : ParseFlow.original.round = ParseFlow.factored.round ∧
     ParseFlow.factored.round.valid = true)
@@ -848,7 +912,8 @@ def input_digest() -> str:
     paths += list((ROOT / 'src').rglob('*.rs')) + list(VER.rglob('*.lean'))
     paths += [VER / script for script in ('check.py', 'certificate.py', 'run.py', 'output_lower.py',
                                          'controls.py', 'examples.py', 'locked.py', 'core_equality.py',
-                                         'manifest.py', 'manifest_lower.py', 'parse_line.py', 'parse_lower.py')]
+                                         'manifest.py', 'manifest_lower.py', 'parse_line.py', 'parse_lower.py',
+                                         'decode.py', 'decode_lower.py')]
     entries = {p.relative_to(ROOT).as_posix(): sha256(p.read_bytes()).hexdigest() for p in paths if p.is_file()}
     return sha256(json.dumps(entries, sort_keys=True).encode()).hexdigest()
 
@@ -1018,7 +1083,7 @@ def binary(prof: str, target: str, src_root: Path, env: dict, w: Path, *, roots,
     if stem == 'b3sum':
         inputs = check_llbc(llbc, target, prof, src_root)
     else:
-        assert stem in ('manifest', 'parse')
+        assert stem in ('manifest', 'parse', 'decode')
         inputs = locked.source_inputs(llbc, src_root, target, prof, 'b3sum')
     # Aeneas derives its Lean module prefix from the LLBC basename.
     adapted = w / 'adapted' / llbc.name
@@ -1055,17 +1120,23 @@ def parser(prof: str, target: str, w: Path, src_root: Path, env: dict):
     return parse_line.stage(w, inputs, [first, second], write=True)
 
 
-def reader(prof: str, target: str, w: Path, src_root: Path, env: dict):
-    gen = w / 'gen/Manifest'
-    gen.mkdir(parents=True)
+def checked_slice(part, prof: str, target: str, w: Path, src_root: Path, env: dict):
+    """Single-capture reader or decoder with a separate flow certificate."""
+    assert part in (manifest, decode)
+    folder = part.API[-1].split('/')[0]
+    stem = folder.lower()
+    plan = w / 'gen' / (part.FLOW[-1] + '.lean')
+    plan.parent.mkdir(parents=True)
 
     def adapt(source, path):
-        return manifest.lower.adapt(source, path, gen / 'FlowCheck.lean')
+        return part.lower.adapt(source, path, plan)
 
     with tempfile.TemporaryDirectory(dir=w) as scratch:
         c_env = dict(env, CARGO_TARGET_DIR=scratch, CARGO_INCREMENTAL='0')
-        inputs, flow = binary(prof, target, src_root, c_env, w / 'Manifest', roots=manifest.ROOTS,
-                              stem='manifest', namespace='manifest_api', adapt=adapt)
+        inputs, flow = binary(prof, target, src_root, c_env, w / folder, roots=part.ROOTS,
+                              stem=stem, namespace=stem + '_api', adapt=adapt)
+    if part is decode:
+        return decode.stage(w, inputs, flow, prof, write=True)
     return manifest.stage(w, inputs, flow, write=True)
 
 
@@ -1104,7 +1175,7 @@ def verify_profile(prof: str, target: str, out_dir: Path, src_root: Path, env: d
         pool = locked.extract(run, w, src_root, prof, target, env, pool=True)
     if 'Manifest/Funs' in slices:
         assert 'Manifest/FlowCheck' in slices
-        lines = reader(prof, target, w, src_root, env)
+        lines = checked_slice(manifest, prof, target, w, src_root, env)
         if 'B3sum/Funs' in slices:
             assert lines['inputs'].items() <= inputs.items()
     if 'Parse/Funs' in slices:
@@ -1113,6 +1184,10 @@ def verify_profile(prof: str, target: str, out_dir: Path, src_root: Path, env: d
         constructor = parse_line.match_library(w, core['package']['index'])
         if 'B3sum/Funs' in slices:
             assert parsed['inputs'].items() <= inputs.items()
+    if 'Decode/Funs' in slices:
+        assert {'Decode/Plan', 'Parse/Funs'} <= slices
+        decoded = checked_slice(decode, prof, target, w, src_root, env)
+        assert decoded['inputs'].items() <= parsed['inputs'].items()
     if {'B3sum/Funs', 'Api/Funs', 'Pool/Funs'} <= slices:
         callers = locked.match_callers(w / 'raw', w / 'Api', w / 'Pool', core['package']['index'])
         assert pool['inputs']['src/main.rs'] == inputs['src/main.rs']
@@ -1165,7 +1240,7 @@ def verify_profile(prof: str, target: str, out_dir: Path, src_root: Path, env: d
         'output_lower': edits,
         'external_templates': templates,
         'core': core, 'pool': pool, 'joined': callers, 'manifest': lines, 'parser': parsed,
-        'constructor': constructor,
+        'constructor': constructor, 'decoder': decoded,
         'claims': len(claims),
         'axioms': axioms,
         'funs_sha256': sha256((w / 'gen' / 'B3sum' / 'Funs.lean').read_bytes()).hexdigest(),
@@ -1188,7 +1263,8 @@ def verify_profile(prof: str, target: str, out_dir: Path, src_root: Path, env: d
         rec.update(examples.verify(run, default_target(), target, prof, src_root, w, leanbin, l_env))
         print(f'[b3sum-verify] {prof}: {rec["examples"]["rows"]} output and '
               f'{rec["examples"]["check_rows"]} digest comparisons, {rec["examples"]["record_rows"]} framing cases '
-              f'and {rec["examples"]["parse_rows"]} parser cases on host {rec["examples"]["host"]}', flush=True)
+              f'{rec["examples"]["parse_rows"]} parser cases and {rec["examples"]["escape_runs"]} escape transcripts '
+              f'on host {rec["examples"]["host"]}', flush=True)
     return rec
 
 
@@ -1211,7 +1287,7 @@ def main():
         results[prof] = verify_profile(prof, target, out_dir, ROOT, env, aeb, leanbin)
     assert results['dev']['inputs'] == results['release']['inputs']
     assert results['dev']['examples'] == results['release']['examples']
-    for part in ('core', 'pool', 'manifest', 'parser'):
+    for part in ('core', 'pool', 'manifest', 'parser', 'decoder'):
         assert results['dev'][part]['inputs'] == results['release'][part]['inputs']
     assert results['dev']['core']['package'] == results['release']['core']['package']
     assert results['dev']['joined'] == results['release']['joined']
@@ -1230,6 +1306,7 @@ def main():
         'core_delta': locked.profile_delta(out_dir / 'dev/gen', out_dir / 'release/gen', target),
         'manifest_delta': manifest.profile_delta(out_dir / 'dev/gen/Manifest', out_dir / 'release/gen/Manifest'),
         'parser_delta': parse_line.profile_delta(out_dir / 'dev/gen/Parse', out_dir / 'release/gen/Parse'),
+        'decoder_delta': decode.profile_delta(out_dir / 'dev/gen/Decode', out_dir / 'release/gen/Decode'),
         'profiles': results,
     }
     (out_dir / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')

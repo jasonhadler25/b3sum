@@ -8,7 +8,7 @@ import FileResult
 import FileOutput
 import Positioned
 import Manifest.Progress
-import Parse.Links
+import Decode.Roundtrip
 
 #print axioms B3sumVerify.runtime_consistent
 #print axioms B3sumVerify.args_output_format_exact
@@ -260,3 +260,70 @@ import Parse.Links
 #print axioms B3sumVerify.Parse.returned
 #print axioms B3sumVerify.Parse.verdict
 #print axioms B3sumVerify.Parse.quiet
+#print axioms DecodeFlow.lookup
+#print axioms DecodeFlow.checked
+#print axioms B3sumVerify.Escape.append
+#print axioms B3sumVerify.Escape.width
+#print axioms B3sumVerify.Escape.rebuild
+#print axioms B3sumVerify.Escape.utf8
+#print axioms B3sumVerify.Escape.front
+#print axioms B3sumVerify.Escape.counted
+#print axioms B3sumVerify.Escape.len
+#print axioms B3sumVerify.Escape.before
+#print axioms B3sumVerify.Escape.after
+#print axioms B3sumVerify.Escape.hit
+#print axioms B3sumVerify.Escape.miss
+#print axioms B3sumVerify.Escape.separate
+#print axioms B3sumVerify.Escape.encoded
+#print axioms B3sumVerify.Escape.length
+#print axioms B3sumVerify.Escape.noBrace
+#print axioms B3sumVerify.Escape.unique
+#print axioms B3sumVerify.Escape.digit
+#print axioms B3sumVerify.Escape.shift
+#print axioms B3sumVerify.Escape.shifted
+#print axioms B3sumVerify.Escape.next
+#print axioms B3sumVerify.Escape.advance
+#print axioms B3sumVerify.Escape.accumulate
+#print axioms B3sumVerify.Escape.value
+#print axioms B3sumVerify.Escape.lead
+#print axioms B3sumVerify.Escape.first
+#print axioms B3sumVerify.Escape.final
+#print axioms B3sumVerify.Escape.trailing
+#print axioms B3sumVerify.Escape.nonempty
+#print axioms B3sumVerify.Escape.short
+#print axioms B3sumVerify.Escape.unknown
+#print axioms B3sumVerify.Escape.octets
+#print axioms B3sumVerify.Escape.bad
+#print axioms B3sumVerify.Escape.hex
+#print axioms B3sumVerify.Escape.digit_inj
+#print axioms B3sumVerify.Escape.splitClose
+#print axioms B3sumVerify.Escape.unicode
+#print axioms B3sumVerify.Escape.token
+#print axioms B3sumVerify.Escape.branch
+#print axioms B3sumVerify.Escape.accepts
+#print axioms B3sumVerify.Escape.progress
+#print axioms B3sumVerify.Escape.start
+#print axioms B3sumVerify.Escape.total
+#print axioms B3sumVerify.Escape.success
+#print axioms B3sumVerify.Escape.failure
+#print axioms B3sumVerify.Escape.bounded
+#print axioms B3sumVerify.Escape.spelled
+#print axioms B3sumVerify.Escape.resolved
+#print axioms B3sumVerify.Escape.entry
+#print axioms B3sumVerify.Escape.label
+#print axioms B3sumVerify.Escape.framed
+#print axioms B3sumVerify.Escape.quiet
+#print axioms B3sumVerify.Escape.character
+#print axioms B3sumVerify.Escape.inverse
+#print axioms B3sumVerify.Escape.plainOutput
+#print axioms B3sumVerify.Escape.clean
+#print axioms B3sumVerify.Escape.recovers
+#print axioms B3sumVerify.Escape.distinct
+#print axioms B3sumVerify.Escape.recordName
+#print axioms B3sumVerify.Escape.parseOutput
+#print axioms B3sumVerify.Escape.countBytes
+#print axioms B3sumVerify.Escape.boundary
+#print axioms B3sumVerify.Escape.source
+#print axioms B3sumVerify.Escape.issue
+#print axioms B3sumVerify.Escape.recheck
+#print axioms B3sumVerify.Escape.transfer

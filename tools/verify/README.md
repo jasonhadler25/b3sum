@@ -94,13 +94,13 @@ not a proposal for a new checkfile format.
   requests decoding. `unescape` must return the given path from this
   name text. Even a successful reply is refused if empty or containing
   NUL or U+FFFD. The displayed text keeps the marker and original spelling,
-  not any decoded controls. The proof does **not** assume or establish
-  that the escape decoder returns the intended file name.
+  not any decoded controls. This first result is parametric in the
+  decoder. [Escape.entry](Decode/Link.lean) supplies the extracted one.
 - At most one LF and then at most one CR are removed. So `CR CR LF` is **not** another spelling of `CR LF`.
   [Formal rules 5 and 6](../../what_does_check_do.md#formal-rules) use
   broader wording for trimming and a shorter list of escapes than the
-  current implementation. The executable tests also cover `\t`, `\xHH`
-  and `\u{...}` examples; this is not a proof of the escape language.
+  current implementation. The checked language below includes `\t`,
+  `\xHH` and `\u{...}`.
 
 [Links](Parse/Links.lean) checks the connections. `framed` feeds the
 exact successful `Line.standard` text into this parser under the reader
@@ -113,7 +113,8 @@ comparison and serial check below.
 
 **One quiet check, from the buffered reader to the verdict.** `Parse.quiet`
 characterizes success of the [explicit call sequence](Parse/Links.lean)
-`Passed`. Assume a faithful reader with progress (`Ready`), serial
+`Passed`. [Escape.quiet](Decode/Link.lean) does so for `Compared`, the
+same calls with the extracted decoder, not an assumed decoding reply. Assume a faithful reader with progress (`Ready`), serial
 selection, a fitting context and the lower contracts below. Do not
 assume a successful read, parse, hash or report. For a given entry and
 supplied data slice, the sequence returns `Ok(true)` exactly when:
@@ -130,6 +131,64 @@ this composition: the proof does **not** show which file supplied it. Nor
 is this a proof of `collect_check_batch`, output sanitization, `main`, or
 that the manifest lists all intended files. See the
 [parser translation boundary](#parser-extraction).
+
+## Which file name does a marked record mean?
+
+A leading `\` **before** the digest or `BLAKE3 (` marks the whole record.
+Only the name field is decoded. For example, a marked `one\ntwo` names a
+file with a newline in its name. A marked `one\\ntwo` and an unmarked
+`one\ntwo` both name a file with a literal backslash and letter `n`.
+The decoder does not process its output a second time.
+
+- [Token and Reads](Decode/Lang.lean) specify the language without byte
+  cursors or a loop. A backslash must start `\n`, `\r`, `\t`, `\\`,
+  `\xHH` (two lowercase hex digits, value **0–127**), or `\u{H…}`
+  (**one to six** lowercase hex digits, counting leading zeroes, and a
+  valid Unicode scalar). Other characters are literal. No `\x80`,
+  uppercase hex digits, surrogates or values above U+10FFFF. The first
+  `}` ends the Unicode token.
+- [Complete](Decode/Complete.lean) proves **success iff** all the input
+  has this reading, and **`Invalid backslash escape` iff** it has none.
+  A bad last escape cannot return an otherwise valid prefix. For UTF-8
+  input fitting `usize`, both loops finish in the value model and the
+  decoded UTF-8 byte length cannot increase. The [hex](Decode/Hex.lean)
+  and [Unicode](Decode/Unicode.lean) arguments distinguish byte positions
+  from scalar counts. [Digits](Decode/Digits.lean) connects the shift and
+  bitwise OR to place values, including release wrapping arithmetic.
+- A legal escape need not be a legal name. For instance `\x00` and
+  `\u{fffd}` decode, but the parser then rejects NUL and U+FFFD. The
+  [linked grammar](Decode/Link.lean) checks both stages. `display_str`
+  keeps the marker and wire spelling, so it does not put a decoded
+  newline in the label. This is not a guarantee about visual appearance
+  or the bytes eventually delivered to a terminal.
+
+**From named output back to a comparison.** Consider a nonempty lossless
+Unix name without NUL or U+FFFD, full 32-byte output, seek zero, GNU or
+BSD text. The [canonical spelling](Decode/Spelling.lean) uses short
+escapes, two lowercase digits for other ASCII controls, and four for the
+listed C1 and bidi controls. [Output](Decode/Output.lean) shows that under
+this spelling the parser recovers the original name and digest. Canonical
+display labels identify unique **text** within the size bound. This does
+not say that every accepted spelling is canonical or names a unique file.
+
+[Frame](Decode/Frame.lean) counts the UTF-8 bytes of the displayed label
+(including the marker), plus **67 bytes** for GNU or **77 bytes** for BSD,
+including LF. No earlier byte in the packet is LF. A name can print but
+make the line too long to check. [Escape.transfer](Decode/Roundtrip.lean)
+relates the serial printer's output receipt to a quiet comparison on a
+separate reader, even with different lower services and a different data
+slice. Given the same packet followed by **any** suffix, a quiet pass is
+possible exactly when the line fits the 1 MiB cap and both slices have the
+same full C2SP digest in the same mode. `recheck` also identifies the
+parsed path, label, unchanged buffer and unread suffix on success.
+
+This assumes serial selection on both sides, the stated worker and reader
+laws, buffer headroom at the producer and a returning terminal service for
+the label at the receiver. [Path display and output escaping](Layout.lean)
+**must supply** the specified canonical spelling. The Rust output escaper
+is tested, not proved here. A write receipt is not proof that a packet
+arrived. Equal digests are not proof of identical files. See the
+[decoder extraction](#decoder-extraction) and check the process status.
 
 ## Which input does the serial hash actually check?
 
@@ -307,8 +366,8 @@ python3 tools/verify/run.py --controls --compact --out-dir ../b3sum-check &&
   ../b3sum-check/b3sum --no-names README.md
 ```
 
-The same host executable must pass the output, digest, framing **and parser**
-checks below. After all requested checks pass on the host target, the
+The same host executable must pass the output, digest, framing, parser
+**and escape** checks below. After all requested checks pass on the host target, the
 runner rechecks that executable's SHA-256 and moves it into place without
 rebuilding.
 `check/summary.json` records `profiles.release.cli_sha256` beside the
@@ -317,8 +376,8 @@ The proofs cover selected source paths under the contracts below. The
 comparisons test that particular build; they do not verify the compiler,
 the executable or every CLI path.
 
-The default is the host target: **250 claims and 104 planted Rust faults**
-for macOS, **258 claims and 108 planted Rust faults** for Linux (CI includes
+The default is the host target: **317 claims and 115 planted Rust faults**
+for macOS, **325 claims and 119 planted Rust faults** for Linux (CI includes
 all Linux claims). For cross-checks with a provisioned Rust std target, use
 `--target x86_64-unknown-linux-gnu`, for example. On cross-target builds
 Charon passes `-Zno-link` to rustc for this binary crate: we check the
@@ -357,6 +416,17 @@ directory. Require exact stdout, stderr **and status**. For example, a
 bad path must fail at the expected guard, not by trying to open the wrong
 file. `grammar.log` and `parse.json` retain the fixture and transcripts.
 
+[Escapes.lean](fixtures/Escapes.lean) evaluates the canonical record and
+label on 102 names in both formats. Python checks all 204 records and byte
+costs independently. Compare the actual producer and normal and quiet
+consumers on 198 portable lines, then check 195 other spellings and 176
+precise rejections followed by a good line. Cover all 256 `\xHH` values.
+Three scalars (U+2065, U+D7FF, U+10FFFF) are not portable file names on
+APFS. Always test them and four alternate spellings with a trailing
+escaped NUL: only the **post**-decoding NUL error suffices. No adaptive
+skips. The ten transcripts in `escapes.json` record status and both
+output hashes. `packets.log` contains the numeric Lean fixture.
+
 Use `--out-dir NEW_PATH` outside the checkout to retain `check/summary.json`,
 the two `check/{dev,release}/proof.ndjson` exports, logs and
 `controls/controls_summary.json`. Add `--compact` to `--out-dir NEW_PATH
@@ -366,8 +436,9 @@ checks the target and profile flags in Charon's output, verifies local source
 bytes, checks the adaptations below, and builds the generated functions
 and proofs with warnings as errors. [certificate.py](certificate.py) checks
 required paths in the exported proof terms, including a separate traversal
-from `Delivery.emit`, `Locked.printRun`, `Locked.checkRun`, the parser
-and `Parse.Passed` that does not follow theorem bodies. It rejects calls into the specification or example
+from `Delivery.emit`, `Locked.printRun`, `Locked.checkRun`, the parser,
+`Parse.Passed`, the decoder, `Escape.linked` and `Escape.Compared` that
+does not follow theorem bodies. It rejects calls into the specification or example
 implementations from the linked executions. The proof traversal also
 rejects the old whole-library and host contracts in these serial results.
 These are syntactic dependency checks, not a substitute for checking the
@@ -380,8 +451,11 @@ terms in the actual failed goal. Thirteen parser controls check delimiters,
 field order, both nibble operations, the locked conversion, raw and decoded
 name checks, the escape marker and displayed text. Require each changed
 program's own control-flow check and 17 specific disagreements across the
-suite, including both branches of the post-decoding checks. The 15
-serial controls include wrong pool thresholds,
+suite, including both branches of the post-decoding checks. Eleven decoder
+controls require 18 disagreements, including a replaced final suffix,
+trailing backslash guard, wrong byte advances, reused nibble, non-ASCII byte,
+seventh Unicode digit, changed shift, masked scalar and wrong error.
+The 15 serial controls include wrong pool thresholds,
 a changed context flag, a parent counter, a flipped key bit, a digest load
 at the wrong offset and an XOR that lets two differences cancel. No credit for lints alone, unrelated mixed errors,
 compiler/extractor failures, timeouts or crashes. Examples include altering
@@ -577,8 +651,45 @@ limitations of the pinned tool pair:
 adapter, string and iterator models as trusted. Borrowed UTF-8 is a
 Lean string value, converted to bytes for the length and nibble checks;
 no normalization, pointer, allocation, capacity or lifetime proof.
-`parse_api.Decoder` is the sole local opaque service. No claim about
-Windows path separators or the completeness of the CLI's file list.
+`parse_api.Decoder` is the sole local opaque service in this slice. The
+next slice supplies it. No claim about Windows path separators or the
+completeness of the CLI's file list.
+
+### Decoder extraction
+
+[decode.py](decode.py) matches the call site, actual callee, both loop
+bodies and all six error callbacks. Require matching source bytes and
+locations, a shared error type after comparing its declaration, identical
+external signature pins in both profiles, and exact reversal of the
+bindings. Never import template axioms. Verify each of the six raw LF,
+CR, TAB or backslash sites against its role before spelling it by code
+point. Keep the actual `i32` shift operand with an explicit count cast
+for the release operation. Check all eleven wrapping sites.
+
+The pinned translator does not support the character switch or a continue
+from the inner loop to the outer loop. [decode_lower.py](decode_lower.py)
+keeps the same borrowed cursor operations. Use the parser's concrete
+pattern markers; remove only the opaque `Chars` shared lifetime, not the
+mutable borrow at `next`. Then:
+
+1. Test the same `Copy` of a local scalar with ordered equalities and a
+   fresh Boolean. `DecodeFlow.lookup` checks the table for every scalar.
+2. Transport the already written error across a break in a fresh owned
+   `Option`. Restore it immediately. Exhaustion resumes the original
+   scalar conversion, including the nine storage ends on invalid input.
+3. Share only the common storage ends and return. Keep the different
+   conditional drops on normal and error paths, including unwind code.
+
+Keep `Decode/decode.llbc` and `Decode/adapted/decode.llbc`. Read both
+back, reverse the edits, check labels and compare the two plans in
+`gen/Decode/Plan.lean` using [DecodeFlow](Decode/Flow.lean). From each
+loop head compare **all** paths to a backedge, other loop or return,
+including the return-slot discipline. This proves equality of structured
+work trees after the library boundary adaptations. It trusts identification
+of the atoms and fresh-local moves, their semantics, and the Rust-to-Lean
+pipeline. The [library model](Decode/FunsExternal.lean) uses UTF-8 byte
+lengths and valid substring boundaries and assumes successful allocation.
+It does not prove Rust's string implementation, memory use or exceptions.
 
 ## Explicit boundary & TCB
 

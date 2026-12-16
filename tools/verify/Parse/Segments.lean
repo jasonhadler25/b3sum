@@ -1,4 +1,5 @@
 import Parse.Text
+import Parse.Fields
 
 /-! Characterize both layouts without reference to the order of tests
     in the program. In the converse direction the digest itself resolves

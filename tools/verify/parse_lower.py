@@ -13,6 +13,7 @@ from manifest_lower import arms, encode, tag, unlabeled
 from output_lower import item, name, nodes
 
 PARSER = 'b3sum::check::parse_check_line'
+DECODER = 'b3sum::check::unescape'
 INVALID = 'b3sum::check::check_for_invalid_characters'
 HAZARD = 'b3sum::output::is_terminal_hazard'
 PAT = 'core::str::pattern::'
@@ -53,13 +54,15 @@ def calls(x):
                     yield f, key['kind']['Fun'], key['generics'], call['args']
 
 
-def patterns(x, change):
+def patterns(x, change, *, target=PARSER):
     """At opaque str methods, keep concrete Char and &str markers, not
     the unused Pattern::Searcher GAT and internal search state machines.
     ReverseSearcher is an extra witness, not a Rust argument.
     """
     pat, rev, search = [item(x, 'trait_decls', PAT + k)['def_id']
                         for k in ('Pattern', 'ReverseSearcher', 'Searcher')]
+    assert target in (PARSER, DECODER)
+    parsing = target == PARSER
     remove = []
     markers = {}
     reverse = {}
@@ -91,8 +94,9 @@ def patterns(x, change):
                 continue
             remove.append({kind: i})
             change(x[table], i, None)
-    assert sorted(markers.values()) == ['char', 'str'] and len(reverse) == 2
-    assert Counter(next(iter(q)) for q in remove) == dict(TraitDecl=2, TraitImpl=4, Type=4, Fun=8)
+    assert sorted(markers.values()) == ['char', 'str'] and len(reverse) == (2 if parsing else 0)
+    assert Counter(next(iter(q)) for q in remove) == dict(TraitDecl=2, TraitImpl=2 + len(reverse),
+                                                         Type=4, Fun=6 + len(reverse))
     change(x['assoc_item_names'], pat, {'types': [], 'methods': [], 'consts': []})
     order = x['ordered_decls'].copy()
     for key in remove:
@@ -104,7 +108,8 @@ def patterns(x, change):
     for k in ('item_names', 'short_names'):
         change(x, k, [a for a in x[k] if a['key'] not in remove])
     foreign = {}
-    for method in ('strip_suffix', 'strip_prefix', 'contains', 'split_once', 'rsplit_once'):
+    methods = ('strip_suffix', 'strip_prefix', 'contains', 'split_once', 'rsplit_once') if parsing else ('find', 'strip_prefix')
+    for method in methods:
         f = item(x, 'fun_decls', STRING + method)
         assert not f['item_meta']['is_local'] and f['body'] == 'Opaque'
         source, literal = f['signature']['inputs']
@@ -118,11 +123,12 @@ def patterns(x, change):
         if rev in witnesses:
             change(params, 'trait_clauses', clauses[:1])
     count = Counter()
+    callers = (PARSER, INVALID, PARSER + '::Impl::call_once') if parsing else (DECODER,)
     for caller, i, args, values in calls(x):
         if i not in foreign:
             assert x['fun_decls'][i] is not None, 'use of a searcher outside str methods'
             continue
-        assert name(caller) in (PARSER, INVALID, PARSER + '::Impl::call_once') and len(values) == 2
+        assert name(caller) in callers and len(values) == 2
         method, witnesses = foreign[i]
         refs = args['trait_refs']
         proof = [p['skip_binder']['Untagged'] for p in refs]
@@ -139,8 +145,11 @@ def patterns(x, change):
             ty, = proof[1]['trait_decl_ref']['generics']['types']
             assert ty['Untagged']['Adt']['id'] == reverse[key]
             change(args, 'trait_refs', refs[:1])
-    assert count == {('contains', 'char'): 4, ('strip_prefix', 'char'): 1, ('strip_suffix', 'char'): 2,
-                     ('strip_prefix', 'str'): 1, ('split_once', 'str'): 1, ('rsplit_once', 'str'): 1}
+    if parsing:
+        assert count == {('contains', 'char'): 4, ('strip_prefix', 'char'): 1, ('strip_suffix', 'char'): 2,
+                         ('strip_prefix', 'str'): 1, ('split_once', 'str'): 1, ('rsplit_once', 'str'): 1}
+    else:
+        assert count == {('find', 'char'): 2, ('strip_prefix', 'str'): 1}
 
 
 def characters(x, change, code):
